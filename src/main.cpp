@@ -2299,12 +2299,18 @@ namespace
                     rt::PassTimerBegin(2, GetEngineDevice(), list);  // 0.5.87
                     outcome = rt::RecordGlassReflections(GetEngineDevice(), list, target, base + 0, base + 2, rt::GetTlasAddress(), perSceneNow);
                     rt::PassTimerEnd(2, list, std::string_view(outcome) == "applied");
-                    if (std::string_view(outcome) == "applied") RestoreComputeState(list, t_state);
+                    if (std::string_view(outcome) == "applied") {
+                        RestoreComputeState(list, t_state);
+                        rt::MarkRecorded(list, rt::kMarkGlass, g_frameCounter.load());  // 0.5.203
+                    }
                     // 0.3.3: keep this frame's final lit image (glass included) for next frame's GI.
                     rt::PassTimerBegin(3, GetEngineDevice(), list);
                     const char* cap = rt::RecordGiCapture(GetEngineDevice(), list, target, base + 0, base + 2, perSceneNow);
                     rt::PassTimerEnd(3, list, std::string_view(cap) == "applied");
-                    if (std::string_view(cap) == "applied") RestoreComputeState(list, t_state);
+                    if (std::string_view(cap) == "applied") {
+                        RestoreComputeState(list, t_state);
+                        rt::MarkRecorded(list, rt::kMarkGiCapture, g_frameCounter.load());  // 0.5.203
+                    }
                     static const char* capLast = nullptr;
                     if (cap != capLast) {
                         capLast = cap;
@@ -2433,7 +2439,10 @@ namespace
                         }
                         if (rt::ReflectionDebugMode() != 0) {
                             outcome = rt::RecordReflectionDebug(GetEngineDevice(), list, in);
-                            if (std::string_view(outcome) == "applied") RestoreComputeState(list, t_state);
+                            if (std::string_view(outcome) == "applied") {
+                                RestoreComputeState(list, t_state);
+                                rt::MarkRecorded(list, rt::kMarkReflections, g_frameCounter.load());  // 0.5.203
+                            }
                         } else {
                             outcome = "off";
                         }
@@ -2443,18 +2452,25 @@ namespace
                         rt::PassTimerBegin(0, GetEngineDevice(), list);  // 0.5.87
                         const char* gi = rt::RecordGi(GetEngineDevice(), list, in, rt0);
                         rt::PassTimerEnd(0, list, std::string_view(gi).starts_with("applied"));
-                        if (std::string_view(gi).starts_with("applied")) RestoreComputeState(list, t_state);
+                        if (std::string_view(gi).starts_with("applied")) {
+                            RestoreComputeState(list, t_state);
+                            rt::MarkRecorded(list, rt::kMarkGi, g_frameCounter.load());  // 0.5.203
+                        }
                         // 0.4.0: RT direct light from the game's lamps into RT0 (diffuse) and RT1 (specular).
                         rt::PassTimerBegin(1, GetEngineDevice(), list);
                         const char* lamps = rt::RecordDirectLights(GetEngineDevice(), list, in, rt0, in.target);
                         rt::PassTimerEnd(1, list, std::string_view(lamps).starts_with("applied"));
+                        if (std::string_view(lamps).starts_with("applied")) rt::MarkRecorded(list, rt::kMarkLamps, g_frameCounter.load());  // 0.5.203
                         // 0.5.0: guide images for DLSS Ray Reconstruction; 0.5.4: only while the game is actually running DLSS
                         if (rt::RayReconstructionWanted() && rt0 && rt::DlssRunning()) {
                             const D3D12_RESOURCE_DESC rd = rt0->GetDesc();
                             rt::PassTimerBegin(4, GetEngineDevice(), list);
                             const char* rr = rt::RecordRrGuides(GetEngineDevice(), list, in, static_cast<UINT>(rd.Width), rd.Height);
                             rt::PassTimerEnd(4, list, std::string_view(rr).starts_with("applied"));
-                            if (std::string_view(rr) == "applied") RestoreComputeState(list, t_state);
+                            if (std::string_view(rr) == "applied") {
+                                RestoreComputeState(list, t_state);
+                                rt::MarkRecorded(list, rt::kMarkRrGuides, g_frameCounter.load());  // 0.5.203
+                            }
                             static const char* rrLast = nullptr;
                             if (rr != rrLast) {
                                 rrLast = rr;
@@ -2910,6 +2926,7 @@ namespace
                 g_buildList = t_state.list;
                 g_buildFrame = frame;
                 const bool recorded = rt::BlasFrameUpdate(GetEngineDevice(), t_state.list, sceneTable, sceneVa, frame);
+                if (recorded) rt::MarkRecorded(t_state.list, rt::kMarkScene, frame);  // 0.5.203
                 g_buildState = recorded ? 2 : 3;
                 if (!recorded && rt::GetTlasAddress() && g_buildEmptyLogs.fetch_add(1) < 20) {
                     REX::INFO("Starfield RT: [flicker] frame {}: RT build recorded no BLAS/TLAS work", frame);
@@ -2961,6 +2978,7 @@ namespace
                     }
                     in.frame = frame;
                     sun = rt::RecordSunShadows(GetEngineDevice(), t_state.list, in);
+                    if (std::string_view(sun) == "applied") rt::MarkRecorded(t_state.list, rt::kMarkSun, frame);  // 0.5.203
                 }
                 if (recorded) {
                     RestoreComputeState(t_state.list, t_state);

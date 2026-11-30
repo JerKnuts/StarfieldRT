@@ -37,7 +37,10 @@ namespace rt
         ComPtr<ID3D12Resource>      g_phantom;         // 0.5.134: phantom bits (64 KB) + per-record counts (4 B), always a UAV
         constexpr std::uint64_t     kPhantomBytes = 65536 + (std::uint64_t(1) << 19) * 4;
         std::uint64_t               g_visBytes = 0;
-        std::vector<std::pair<ComPtr<ID3D12Resource>, std::uint64_t>> g_oldVisBuffers;  // kept 3 s after a resize (may still be in flight); 0.5.157: then freed
+        // kept 3 s after a resize (may still be in flight); 0.5.157: then freed; 0.5.203 (audit H1): and only once the GPU finished
+        // the newest frame recorded when it was replaced
+        struct OldVis { ComPtr<ID3D12Resource> res; std::uint64_t tick, frame; };
+        std::vector<OldVis> g_oldVisBuffers;
         std::atomic<bool>           g_softLive{ true };
         std::once_flag              g_once;
         bool                        g_ready = false;
@@ -643,8 +646,8 @@ namespace rt
             const std::uint64_t need = std::uint64_t(in.width) * in.height * 8;
             if (need > g_visBytes) {
                 const std::uint64_t now = GetTickCount64();  // 0.5.157: free the ones replaced more than 3 s ago
-                std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.second > 3000; });
-                if (g_visBuffer) g_oldVisBuffers.emplace_back(std::move(g_visBuffer), now);
+                std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.tick > 3000 && FrameDone(o.frame); });
+                if (g_visBuffer) g_oldVisBuffers.push_back(OldVis{ std::move(g_visBuffer), now, LatestRecordedFrame() });
                 D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC desc{};
                 desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;

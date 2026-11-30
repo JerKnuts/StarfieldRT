@@ -105,7 +105,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     const uint id = tid.x;
     if (Pass == 0)
     {
-        if (id < 2u * kHashSlots)
+        if ((AlphaTest & 8u) != 0u && id < 2u * kHashSlots)  // 0.5.201: diagnostics only (audit M3)
             Counter.Store(kHashOff + id * 4u, 0u);  // 0.5.102
         if (id == 0)
         {
@@ -133,8 +133,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (id >= InstanceCount)
         return;
 
-    // 0.5.183: detail-swap census (see kLodSwapOff).
-    if (id < kLodRecords && id < InstanceRecords && id * 4 < LodRecords)
+    // 0.5.183: detail-swap census (see kLodSwapOff). 0.5.201: only with diagnostics on (AlphaTest bit 3, bVerboseLog; audit M3).
+    if ((AlphaTest & 8u) != 0u && id < kLodRecords && id < InstanceRecords && id * 4 < LodRecords)
     {
         const uint lb = id * 80;
         const uint m0 = Lods.Load(lb + 4), e1 = Lods.Load(lb + 24), e2 = Lods.Load(lb + 44), e3 = Lods.Load(lb + 64);
@@ -415,7 +415,9 @@ void main(uint3 tid : SV_DispatchThreadID)
             Counter.InterlockedAdd(56, 1u);  // 0.5.121: + glowing cards
         if (hitGroup == 2u)
             Counter.InterlockedAdd(60, 1u);
-        // 0.5.102: position to 1 cm, rotation to 1/1000.
+        // 0.5.102: position to 1 cm, rotation to 1/1000. 0.5.201: diagnostics only (two hash inserts per instance).
+        if ((AlphaTest & 8u) != 0u)
+        {
         const int3 tp = int3(round(t * 100.0f));
         const int4 qp = int4(round(q * 1000.0f));
         uint h = Pcg(asuint(tp.x));
@@ -428,6 +430,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             Counter.InterlockedAdd(kDupCounts, 1u);
         if (samePlace)
             Counter.InterlockedAdd(kDupCounts + 4u, 1u);
+        }
     }
     if (hitGroup == 1u)
         Counter.InterlockedAdd(8, 1u);

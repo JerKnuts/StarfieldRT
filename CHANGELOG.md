@@ -2,6 +2,51 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.5.204 - 2026-11-29
+
+Fixes from a second external audit of 0.5.200-0.5.203.
+
+- **Crash fixed (from 0.5.201):** with `bVerboseLog=1`, if the 4 MB census buffer couldn't be allocated, the plugin named a null resource. It now names it only on success and doesn't retry every frame.
+- **Ray Reconstruction (H3):** a DLSS mode or size change now also clears the viewport's accepted RR options, so RR can't resume on the old acceptance; a colour tag counts only with an actual resource; the guide images are read under the lock that guards their replacement on a resize.
+- **Character copies (H2 follow-up):** the pose history now carries the frame it was written in. After a skipped update, the copy starts over instead of continuing an older count.
+- **GPU completion (H1):** the markers check that the GPU supports them on direct command lists (otherwise the old delays apply), their buffer pointer is published atomically, the frame timer waits for the next frame's marker (its query resolve comes after the current frame's), and a pass whose marker is 300+ frames behind (a dropped command list) is logged when it stops counting.
+- **Still open (H1):** per-submission queue fences, Streamline's later use of the guide images, and the profiler rings in Reflections. Tracked in HANDOFF.md.
+- Check in game: as before, everything should run normally; RR should come back after menus, photo mode and Frame Generation switches.
+
+## 0.5.203 - 2026-11-29
+
+GPU buffers are reused and freed only once the GPU has finished with them (audit finding H1).
+
+- **The audit's point:** the plugin reused its per-frame upload and read-back buffers after a fixed number of frames (3), freed replaced buffers after 120 frames or 3 seconds, and read timer results after 4 frames, all without checking that the GPU had actually finished. Usually that holds, but not guaranteed: with Frame Generation, resizes, alt-tab, long frames or a backed-up queue, the GPU could still be using a buffer the CPU was rewriting or freeing. That is a plausible way the plugin could contribute to GPU hangs.
+- **Now:** every pass the plugin records (scene build, sun, reflections, GI, lamps, RR guides, glass, GI capture) ends with a GPU marker that writes the frame number once all the work before it has finished. Reusing a ring slot, freeing a retired buffer (BLAS graveyard, BLAS memory ranges, resized reflection, GI and soft-shadow buffers) and reading timer results now also wait until the GPU has finished the frame concerned. The old delays stay as a minimum, and if the markers can't be created, everything falls back to the old behaviour.
+- The per-frame rings grew from 3 to 5 slots, so this waiting should almost never be needed. If it is, the scene build skips that frame (the previous TLAS stays) and the log says `[gpu] ... scene build skipped`.
+- Check in game: everything should look and run as before. Do some save/loads, menus, alt-tab, screenshots and photo mode with Frame Generation on. Mention any stutter or `[gpu]` lines.
+
+## 0.5.202 - 2026-11-29
+
+Ray Reconstruction readiness is now tracked per viewport (audit finding H3).
+
+- The game runs DLSS on several viewports (the main view, menus, photo mode; a menu toggle even gives the main view a new number). DLSS options were already per viewport, but whether our RR guide images had been tagged was one global flag, set on success and never cleared, and the guide resource descriptions handed to Streamline were shared by all viewports. A good tag on one viewport could let RR run on another, and a later failed or missing tag left RR enabled.
+- Now each viewport has its own tag state and its own guide descriptions. RR runs on a viewport only if its own guides were tagged within the last half second. A colour tag without guides, or a change of DLSS mode or size, clears it. A viewport switched off is marked invalid rather than deleted, since Streamline may still use its descriptions until the frame is presented.
+- Check in game: RR should still run in normal play (the log says "Ray Reconstruction is running"). Open and close menus, use photo mode, take screenshots and alt-tab, with Frame Generation on: no hangs, and RR comes back afterwards.
+
+## 0.5.201 - 2026-11-29
+
+Diagnostics no longer cost GPU time in normal play (audit finding M3).
+
+- Two diagnostics ran every frame for everyone: duplicate detection, which cleared two hash tables of half a million entries each (a million-thread dispatch) and hashed every object, and the 0.5.183 detail-swap census, which read and wrote a 4 MB buffer. If that buffer couldn't be allocated, the whole RT scene failed to build.
+- Both now run only with `[Debug] bVerboseLog=1`, and a failed census allocation just switches the census off. The TLAS breakdown line shows 0 duplicates without the verbose log.
+- Check in game: nothing should look different. Compare the `PERF ... TLAS` time with earlier runs (about 0.7-2 ms on 0.5.199); it should drop.
+
+## 0.5.200 - 2026-11-29
+
+Fix for a race in character shadow copies (audit finding H2).
+
+- **Found by an external code audit (ChatGPT, 2026-11-29), confirmed in the code:** the skinning shader decides per character whether its pose is "frozen" (unchanged while others move; such copies are collapsed). Thread 0 updated that state during the same dispatch in which the other thread groups read it. On the frame a character froze or unfroze, one copy could mix posed vertices with vertices collapsed to the character's origin: stretched triangles that cast big blob shadows or show in reflections.
+- **Fix:** the state is now double-buffered by frame. Every thread reads last frame's copy, and the update goes into the other copy, so all vertices of a character agree.
+- Also recorded: the audit's other findings and the agreed fix order (see HANDOFF.md). 0.6.0 is held until H1-H3 are fixed and a soak run is clean.
+- Check in game: crowds and characters standing still (mannequins, idle NPCs): shadows and reflections should stay intact, with no sudden spikes or blobs.
+
 ## 0.5.199 - 2026-11-29
 
 Fix for a noisy ceiling and crazy floor shadows in The Eye.

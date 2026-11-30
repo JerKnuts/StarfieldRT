@@ -2,7 +2,7 @@
 
 The single page a new developer or AI assistant reads first to pick up this project. **Keep it current:** update "Current state" and "Next steps" with every version bump (AGENTS.md requires it).
 
-_Last updated: 2026-11-29, version 0.5.199._
+_Last updated: 2026-11-29, version 0.5.204._
 
 ## What this is
 
@@ -91,7 +91,21 @@ Copy-Item dist\StarfieldRT.ini "C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\"   
 - **Sun shadows** have no temporal history: they are traced at reduced resolution with a spatial denoise.
 - **The TLAS** isn't frustum-culled, because reflections need what's behind the camera. The cull distance is 1500 units.
 
-## Current state (0.5.187)
+## Current state (0.5.204)
+
+- **Second audit (ChatGPT re-audit of 0.5.203, 2026-11-29, kept by the owner outside the repo).** Its findings were checked against the code. Fixed in 0.5.204: the 0.5.201 null `SetName` on census allocation failure; H3 `rrOk` kept across mode/size changes, null colour resource accepted, `GetRrGuides` without `g_lock`; H2 stale history after skipped updates (state stamps its frame at +20; `history` requires st.z + 1 == Frame); H1 marker capability check (D3D12_OPTIONS3 direct), atomic `g_marks`, GpuTimer waits for frame - kRing + 1, stuck-slot logging. **H1 is improved but not complete:** markers are per pass category with frame numbers, not per-submission queue fences; RR guide use by Streamline after our marker isn't covered; Reflections' own profiler rings (`CollectTime`, PassTimer) still read after a fixed count; the 16-slot camera buffer (`g_camBuf`) is written before the gate. Lock order is g_rrLock -> g_lock (SetConstants -> GetRrGuides); nothing takes them the other way round.
+
+- **0.5.203 tested (2026-11-29, 22:37 log): "game runs fine".** Markers ready; no device removal; the ring wait (`[gpu] ... scene build skipped`) logged twice (frames 1455 and 2073; logged at most once per 600 frames), the GPU 5 frames behind, likely around loads.
+- **0.5.203: audit H1 fixed.** No queue hook: `rt::MarkRecorded(list, slot, frame)` (Blas.cpp) writes the frame number with `WriteBufferImmediate` (MARKER_OUT) into a mapped 256 B readback buffer, one slot per pass (`kMarkScene`, `kMarkSun`, `kMarkReflections`, `kMarkGi`, `kMarkLamps`, `kMarkRrGuides`, `kMarkGlass`, `kMarkGiCapture`), called in main.cpp after each pass that applied. `FrameDone(f)` = every active slot's GPU value >= f (slots more than 300 frames behind are ignored as never-executed; true when markers are unavailable). Gated: Blas graveyard and pending frees, the start of `BlasFrameUpdate` (FrameDone(frame - kRing), else skip the build), Reflections `SweepRetired`, RtShadows old vis buffers, GpuTimer `Collect`. `kRing` 3 -> 5. **All three audit highs (H1-H3) and M3 are done; next is the soak run**, then M1/M2 (descriptor mirror races, per-list compute state).
+
+- **0.5.200-0.5.202 tested (2026-11-29, 22:26 log):** no hang or device removal; RR comes back after loads, menus and Frame Generation switches; owner: "fine, RR seemed fine". TLAS 0.5-0.7 ms early in the run (1.0-1.2 ms in the 21:36 run; busy scenes still 1.4-1.8 ms).
+- **0.5.202: audit H3 fixed.** `ViewportDlss` holds `tagged`, `tagTick`, `res[4]`, `cbt`, `cbtKeep`; `H_slSetTag` sets or clears the viewport's flag; `H_slEvaluateFeature` needs `have && rrOk && tagged` and a tag under `kTagFreshMs` (500 ms); `H_slDLSSSetOptions` clears `tagged` on mode or size changes and marks invalid viewports instead of erasing them (the 64-entry safety clear remains). `g_rrTagged` is now log-only. Next per the audit order: H1 (fences).
+
+- **0.5.201: audit M3 fixed** (not yet measured in game). BuildInstances AlphaTest bit 3 = diagnostics (`VerboseLog()` and the census buffer exists): the hash clear (pass 0 dispatch shrinks to 1 group), duplicate hashing and the LOD census run only then; `[lodswap]` logs only then; a failed `lodPrev` allocation no longer fails the TLAS. Next per the audit order: H3 (per-viewport RR state), then H1 (fences).
+
+- **0.5.200: audit H2 fixed** (not yet tested in game). `SkinVertices.hlsl` reads the frozen-pose state from the frame-parity copy written last frame and writes the other (copy B at `kSkinStateB` = 8192 + 128 x 176; `kSkinStateBytes` grew by 4 KB). The `[skin]` probe dump still reads copy A only. Next per the audit order: M3 (gate diagnostics), then H3, then H1.
+
+- **External audit (ChatGPT, 2026-11-29, report kept by the owner outside the repo).** Verified against the code: H1 no fence-based GPU lifetimes (frame/time delays only: Blas retire/rings, Reflections Retire, GpuTimer); H2 `SkinVertices.hlsl` reads and updates the frozen-pose state in one multi-group dispatch (mixed live/zeroed vertices in one BLAS, a likely cause of leftover character shadow glitches); H3 `g_rrTagged` (StreamlineHooks) is global and never cleared, while DLSS options are per viewport. Also M3: the 0.5.183 LOD census, dup hashing and watch data run every frame, and a failed census allocation fails the TLAS. **Agreed order: H2 (split or double-buffer the slot state), M3 (gate diagnostics behind bVerboseLog; never fail the TLAS on them), H3 (per-viewport RR state, cleared on missing tags/resize/load), H1 (fences), then the soak run.** Hold 0.6.0 until H1-H3 are done.
 
 - **0.5.188 confirmed (floor line gone); 0.5.189 "a little better" on the bar front.**
 - **0.5.190 confirmed: the railing glass looks better.**
@@ -149,7 +163,7 @@ Copy-Item dist\StarfieldRT.ini "C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\"   
 - **0.5.173 confirmed in game (2026-11-29): RT03 and RT07 are fixed**, and distant New Atlantis buildings flicker less. Lesson: any ray that passes through some hits must not use ACCEPT_FIRST_HIT and then restart past the hit; re-trace for the nearest hit instead.
 - **0.5.173, RT03 fix:** The 0.5.172 `[watch]` log showed the roof instance (record 39255, mesh 15565, 32 m, mask 0x1) identical every frame; only its TLAS slot changed (instances are packed in GPU order). Cause: `TraceSun` (and `LampShadowHit`) use ACCEPT_FIRST_HIT, which returns any hit, not the nearest. When that hit was a pass-through (giant hit-group-3 back face, or a self-hit), the retry set `TMin = hitT + 0.01` and skipped everything closer, including the roof. The TLAS layout changes with the instance order every frame, so which hit came first changed too. The probe uses closest hit, so it always said blocked. Fix: after the first pass-through hit, re-trace from the start with a closest-hit query and step forward in order. If RT03 is steady, remove or quiet the `[watch]`, `[scene]` and `[mask]` diagnostics, and re-test RT07 (flashing ceiling shadows, likely the same lamp-shadow bug).
 
-- Installed in the dev mod: DLL 0.5.199, ini 0.5.194, ini 0.5.185, ini and esm 0.5.157 (the installed ini matches `dist/` again).
+- Installed in the dev mod: DLL 0.5.204, ini 0.5.194, ini 0.5.185, ini and esm 0.5.157 (the installed ini matches `dist/` again).
 - **First regression run done (2026-11-28, 0.5.157, Ultra, RT Clean).** Results are in the record table in [docs/TESTING.md](docs/TESTING.md); the screenshots are in `Desktop\Starfield RT Tests\`.
   - Pink reflections after F8 came from render-size changes (every screenshot or alt-tab makes the game render one view at 2560x1440 with DLSS off). The buffers kept the larger size, and their size-dependent caches (glow memory, correction cache) went stale. **0.5.158** reallocates on any size change (at most once a second) and frees retired buffers after 3 s. They used to leak about 0.5 GB per alt-tab. Checked in game (2026-11-28): no pink after screenshots or alt-tabs. The VRAM line still rose (7.1 GB to 9.7 GB over 4 alt-tabs in about a minute), but it counts the game's own memory too. A longer alt-tab test is needed before calling the leak fixed.
   - RT03 "sunlight going crazy" (clip `Screen Recording 2026-11-28 230001.mp4`; Numpad 3 stops it). The area under the roof flips between sunlit and shaded every 1-2 s. The TLAS snapshots alternate between the right scene (about 105k instances, 5.6k within 50 m, the player's parts present) and a scene culled around a camera about 1 km away (86 within 50 m, no player parts). The build's camera comes from BlurY's table 3 (or the scene table's +34 copy), and sometimes it isn't the main view's. **0.5.159** reads the main view's camera on the CPU (the graphics table 3 PerScene at the reflection pass) and swaps it in when the two differ by more than 30 m, logged as `[camera]`. **Tested: still flipping.** `[camera]` only fired in menus (the "far" snapshots were menu frames). The probe of a sunlit wall (log at 23:07:27) found the sun ray blocked by the roof (instance 39386, ~24 m up), 144/144 grid samples blocked, and 0 frames without RT lighting. So the RT sun mask says shade, and the light comes from elsewhere. Main suspect: GI's last-frame image feedback under the skylight (bright frame, brighter GI, brighter frame), pulsing on a 1-2 s cycle. Clip `Screen Recording 2026-11-28 231207.mp4` (it ends at 23:12:07): it still flips with GI off, so GI is cleared. The bright phase looks like no sun shadow at all.
@@ -192,11 +206,11 @@ Copy-Item dist\StarfieldRT.ini "C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\"   
     - If Numpad 0 stops it: it's a reflection of the lattice shadow. Tone down the gloss or strength on rough dielectrics.
     - If Numpad 3 stops it: something in the sun pass depends on the camera. Check the bias per view distance, the drawn-solid glass mask, and the denoise filter.
 - **Proposed, not built:** fade shadow changes over a few frames to hide pops when the model detail changes. Waiting on a clip.
-- **Working tree:** 0.5.137-0.5.156 are uncommitted. The last commit and push was 0.5.136 (`073b7f7`). The owner decides when to commit.
+- **Working tree:** the last commit and push was 0.5.199 (`7024f32`, 2026-11-29). The owner decides when to commit.
 
 ## Next steps
 
-Updated 2026-11-29 (end of session, 0.5.199 installed). Nothing since 0.5.136 is committed; the owner decides when.
+Updated 2026-11-29 (end of session, 0.5.199 installed). 0.5.199 is committed and pushed (`7024f32`, 2026-11-29, at the owner's request).
 
 1. **Soak run for the beta** (the gate for 0.6.0, see docs/PLAN.md): an hour on Ultra with save/loads, fast travel, menus, photo mode and a screenshot with Frame Generation on, then off. A screenshot on 0.5.187 hung the GPU (DLSS-mode-switch signature); still unreproduced.
 2. **Recheck the old blockers on the current build:** MAST floor shadows (#10), Jemison distant shadows (#9), Neon walkway shadows (#8), NPC shadows (#6, now `[chars]` + Alt+Numpad . mark), the tram at night (#11), photo mode (#12).

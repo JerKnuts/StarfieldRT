@@ -1,4 +1,4 @@
-# Starfield RT 0.5.199
+# Starfield RT 0.5.204
 
 An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global illumination** to Starfield, with optional **DLSS Ray Reconstruction**. It needs a DXR 1.1 GPU.
 

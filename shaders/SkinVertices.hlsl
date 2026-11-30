@@ -59,15 +59,23 @@ void main(uint3 tid : SV_DispatchThreadID)
     // character whose mesh streams while it holds a slot).
     if (v < IndexCount)
         OutIndices.Store(v * 4, min(LoadU16(IndexPool, (FirstIndex + v) * 2), VertexCount - 1));
-    // 0.5.50: frozen-pose check (state as of last frame; thread 0 updates it, the other threads may see either value).
-    const uint so = Slot * 32;
-    const uint4 st = SlotState.Load4(so + 12);  // frames unchanged, instance id
+    // 0.5.50: frozen-pose check. 0.5.200: double-buffered by frame parity (audit H2): every thread reads last frame's copy
+    // and thread 0 writes the next one into the other copy. Before, thread 0 updated the state other thread groups were
+    // still reading, so on a freeze transition one BLAS mixed live vertices with zeroed ones (collapsed to the
+    // character's origin): stretched triangles, blob shadows. Copy B starts at kStateB (after the probe dumps).
+    const uint kStateB = 8192 + 128 * 176;  // must match kSkinStateB in Blas.cpp
+    const uint so = ((Frame & 1u) != 0u ? kStateB : 0u) + Slot * 32;  // read: written last frame
+    const uint sw = ((Frame & 1u) != 0u ? 0u : kStateB) + Slot * 32;  // write: read next frame
+    const uint4 st = SlotState.Load4(so + 12);  // frames unchanged, instance id, 0.5.204: frame written
+    // 0.5.204 (re-audit): the history counts only if it was written last frame for this instance. After a skipped update
+    // (a skipped scene build, a slot not dispatched) the read bank is older: start over instead of carrying a stale count.
+    const bool history = st.y == Instance && st.z + 1u == Frame;
     const float3 t = asfloat(Instances.Load3(Instance * 96 + 32));
     // 0.5.120: never a body the game skinned this frame (LOD +8 bit 30): the game only skins what it draws, and the
     // player's unused body never has the bit (RT_FINDINGS). Mannequins are drawn but never move, so while NPCs walked
     // around them they were collapsed after 60 frames: no mannequin in reflections or shadows (soak test, Neon).
     const bool gameSkinned = (Lods.Load(Instance * 80 + 8) & 0x40000000u) != 0;
-    const bool frozen = !gameSkinned && st.y == Instance && st.x >= kFrozenFrames && length(t - PerSceneRows[0].xyz) < kFrozenRadius;
+    const bool frozen = !gameSkinned && history && st.x >= kFrozenFrames && length(t - PerSceneRows[0].xyz) < kFrozenRadius;
     if (Dump != 0 && v < 44)  // 0.5.53: instance record (24 dwords) then LOD record (20 dwords)
     {
         const uint src = v < 24 ? Instances.Load(Instance * 96 + v * 4) : Lods.Load(Instance * 80 + (v - 24) * 4);
@@ -79,7 +87,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         [unroll] for (uint k = 0; k < 4; ++k)
             sig += SkinVertex(min(VertexCount - 1, VertexCount * k / 4)) * float(k + 1);
         const float3 prev = asfloat(SlotState.Load3(so));
-        const bool same = st.y == Instance && all(sig == prev);
+        const bool same = history && all(sig == prev);
         uint count = 0;
         if (same)
         {
@@ -93,8 +101,8 @@ void main(uint3 tid : SV_DispatchThreadID)
             uint dummy;
             SlotState.InterlockedMax(4096, Frame, dummy);
         }
-        SlotState.Store3(so, asuint(sig));
-        SlotState.Store2(so + 12, uint2(count, Instance));
+        SlotState.Store3(sw, asuint(sig));
+        SlotState.Store3(sw + 12, uint3(count, Instance, Frame));  // 0.5.204: + frame written
     }
     if (v >= VertexCount)
         return;

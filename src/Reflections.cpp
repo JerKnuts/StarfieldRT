@@ -366,16 +366,17 @@ namespace rt
         {
             ComPtr<ID3D12Resource> res;
             std::uint64_t          tick;
+            std::uint64_t          frame;  // 0.5.203: newest frame recorded when retired; freed only once the GPU finished it
         };
         std::vector<Retired> g_old;
         void Retire(ComPtr<ID3D12Resource>&& r)
         {
-            if (r) g_old.push_back({ std::move(r), GetTickCount64() });
+            if (r) g_old.push_back({ std::move(r), GetTickCount64(), LatestRecordedFrame() });
         }
         void SweepRetired()  // under g_lock
         {
             const std::uint64_t now = GetTickCount64();
-            std::erase_if(g_old, [now](const Retired& r) { return now - r.tick > 3000; });
+            std::erase_if(g_old, [now](const Retired& r) { return now - r.tick > 3000 && FrameDone(r.frame); });  // 0.5.203 (audit H1)
         }
         // 0.5.157: the glossy buffer and the GI buffer hold caches (glow memory, correction cache) at offsets that depend
         // on the render size. A size change (alt-tab, screenshot tools, menus) left stale data at the new offsets, which
@@ -1369,6 +1370,7 @@ namespace rt
 
     bool GetRrGuides(ID3D12Resource* out[4], std::uint32_t& width, std::uint32_t& height)
     {
+        std::lock_guard lock(g_lock);  // 0.5.204 (re-audit): the guides are replaced under g_lock on a resize
         if (!g_rrReady.load()) return false;
         for (int i = 0; i < 4; ++i) out[i] = g_rrTex[i].Get();
         width = g_rrW;

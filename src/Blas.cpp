@@ -172,7 +172,7 @@ namespace rt
         void ReleasePendingFrees(std::uint64_t frame)
         {
             std::erase_if(g_pendingFrees, [frame](const PendingFree& p) {
-                if (frame - p.frame <= kGraveyardFrames) return false;
+                if (frame - p.frame <= kGraveyardFrames || !FrameDone(p.frame)) return false;  // 0.5.203: + GPU completion
                 FreeRange(p.page, p.offset, p.size);
                 return true;
             });
@@ -556,7 +556,7 @@ namespace rt
         constexpr std::uint32_t kTableLods = 4;       // t2 space2, 20 B
         constexpr std::uint32_t kTableMaterials = 11; // t9 space2, CommonMaterialEntry 288 B (0.1.23)
         constexpr std::uint32_t kTableVegMaterials = 13; // t11 space2, vegetation material entry 368 B (0.1.23)
-        constexpr std::uint32_t kRing = 3;            // BLAS-address upload buffers in flight
+        constexpr std::uint32_t kRing = 5;            // BLAS-address upload buffers in flight (0.5.203: 3 -> 5; reuse also waits for the GPU)
         std::atomic<std::uint32_t> g_watchRecord{ 0 };  // 0.5.172: record + 1 watched by BuildInstances (0 = none)
 
         struct Tlas
@@ -690,7 +690,9 @@ namespace rt
             }
         }
         // 0.5.50/0.5.53 SlotState layout: [0, 4096) 32 B per slot, 4096 last-move frame, [8192, +128 x 176) probe records
-        constexpr std::uint64_t kSkinStateBytes = 8192 + kSkinSlotsMax * 176;
+        constexpr std::uint64_t kSkinStateB = 8192 + kSkinSlotsMax * 176;      // 0.5.200: second state copy (frame parity)
+        static_assert(kSkinStateB == 8192 + 128 * 176, "SkinVertices.hlsl kStateB assumes 128 slots");
+        constexpr std::uint64_t kSkinStateBytes = kSkinStateB + kSkinSlotsMax * 32;
         struct SkinDumpRow { std::uint32_t slot, instance, mesh, verts, tris; float dist; };
         struct SkinDump
         {
@@ -1338,7 +1340,7 @@ namespace rt
                 }
                 // 0.5.183: detail-swap census, summed over 600 frames once RT is live; one line per 600 frames, families with
                 // any swaps only.
-                if (RtFadeIn() >= 1.0f) {
+                if (VerboseLog() && RtFadeIn() >= 1.0f) {  // 0.5.201: the census runs only with bVerboseLog
                     const std::uint32_t* sw = g_tlas.counterMapped[slot] + 64;
                     for (int z = 0; z < 48; ++z) g_tlas.lodSwaps[z] += sw[z];
                     if (++g_tlas.lodSwapFrames >= 600) {
@@ -1369,7 +1371,11 @@ namespace rt
                 const std::uint64_t want = std::uint64_t(g_tlas.activeCount) + g_tlas.activeCount / 4 + 4096;
                 limit = static_cast<std::uint32_t>((std::min<std::uint64_t>)(instances, (want + 1023) & ~1023ull));
             }
-            if (!g_tlas.lodPrev) {  // 0.5.183: detail-swap census, 8 B per record for the first 2^19 records
+            // 0.5.201: diagnostics (duplicate hashing, the detail-swap census) only with bVerboseLog (audit M3). A census buffer
+            // that can't be allocated switches the census off; it never stops the TLAS.
+            const bool diag = VerboseLog();
+            static bool s_lodPrevFailed = false;  // 0.5.204: one attempt only
+            if (diag && !g_tlas.lodPrev && !s_lodPrevFailed) {  // 0.5.183: detail-swap census, 8 B per record for the first 2^19 records
                 D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC bd{};
                 bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -1380,11 +1386,12 @@ namespace rt
                 bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
                 if (FAILED(device5->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
                         IID_PPV_ARGS(&g_tlas.lodPrev)))) {
-                    g_tlas.lodPrev.Reset();
-                    REX::WARN("Starfield RT: detail-swap census buffer (4 MB) could not be created");
-                    return false;
+                    g_tlas.lodPrev.Reset();  // 0.5.201: diag stays on for hashing; the census bit is cleared below
+                    s_lodPrevFailed = true;  // 0.5.204 (re-audit): no retry every frame
+                    REX::WARN("Starfield RT: detail-swap census buffer (4 MB) could not be created; census off");
+                } else {
+                    g_tlas.lodPrev->SetName(L"StarfieldRT detail-swap census");  // 0.5.204: was called on the null pointer after a failure
                 }
-                g_tlas.lodPrev->SetName(L"StarfieldRT detail-swap census");
             }
             if (!EnsureAddressRing(device5, meshCount, frame) || !EnsureTlasBuffers(device5, limit, frame)) {
                 return false;
@@ -1418,7 +1425,8 @@ namespace rt
             g_tlas.limit = limit;
             const float cull = perScene ? static_cast<float>((std::max)(g_settings.tlasCullDistance, 0)) : 0.0f;
             UINT consts[16]{ instances, records, static_cast<UINT>(lods.sizeBytes / 20), meshCount, 0, materialCount,
-                (g_settings.alphaTest ? 1u : 0u) | (g_settings.glassSeparate ? 2u : 0u) | (RigidLod1() ? 4u : 0u), vegCount, 0u, limit, 0u, 0u,
+                (g_settings.alphaTest ? 1u : 0u) | (g_settings.glassSeparate ? 2u : 0u) | (RigidLod1() ? 4u : 0u) |
+                    (diag && g_tlas.lodPrev ? 8u : 0u), vegCount, 0u, limit, 0u, 0u,
                 skinOn ? (std::min)(static_cast<UINT>((std::max)(g_settings.skinSlots, 0)), static_cast<UINT>(kSkinSlotsMax)) : 0u };
             std::memcpy(&consts[10], &cull, 4);
             const float skinRadius = skinOn ? g_settings.skinRadius : 0.0f;
@@ -1456,7 +1464,8 @@ namespace rt
             list4->SetComputeRootShaderResourceView(6, haveMaterials ? materials.gpuva : lods.gpuva);  // never read when count is 0
             list4->SetComputeRootShaderResourceView(7, haveVeg ? veg.gpuva : lods.gpuva);
             list4->SetComputeRootUnorderedAccessView(8, g_tlas.counter->GetGPUVirtualAddress());
-            list4->SetComputeRootUnorderedAccessView(14, g_tlas.lodPrev->GetGPUVirtualAddress());  // 0.5.183
+            list4->SetComputeRootUnorderedAccessView(14, g_tlas.lodPrev ? g_tlas.lodPrev->GetGPUVirtualAddress()
+                                                                        : g_tlas.counter->GetGPUVirtualAddress());  // 0.5.183; never read without diag
             // 0.2.32: skinned slots and candidates (stand-ins when skinning is unavailable: never read with 0 slots / radius 0).
             list4->SetComputeRootShaderResourceView(10, g_skin.ready ? g_skin.table[frame % kRing]->GetGPUVirtualAddress() : lods.gpuva);
             list4->SetComputeRootUnorderedAccessView(11, g_skin.ready ? g_skin.cands->GetGPUVirtualAddress() : g_tlas.counter->GetGPUVirtualAddress());
@@ -1465,7 +1474,7 @@ namespace rt
             // Pass 0: reset the counter (0.5.102: and clear the duplicate hash tables). Pass 1: pack active instances.
             // Pass 2: null the tail up to the limit.
             rt::DredMark(list4, L"SFRT Blas tlas #5");
-            list4->Dispatch((2 * (1u << 19)) / 64, 1, 1);
+            list4->Dispatch(diag && g_tlas.lodPrev ? (2 * (1u << 19)) / 64 : 1u, 1, 1);  // 0.5.201: the hash clear only with diagnostics
             list4->ResourceBarrier(1, &cuav);
             consts[8] = 1;
             list4->SetComputeRoot32BitConstants(0, 1, &consts[8], 8);
@@ -1563,6 +1572,100 @@ namespace rt
     }
 
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress() { return g_tlasAddress.load(); }
+
+    // 0.5.203 (audit H1): GPU completion markers (see Blas.h).
+    namespace
+    {
+        std::mutex                   g_markLock;
+        ComPtr<ID3D12Resource>       g_markBuf;      // readback heap (always COPY_DEST), persistently mapped
+        std::atomic<const volatile std::uint32_t*> g_marks{ nullptr };  // 0.5.204: atomic (read outside g_markLock)
+        std::atomic<bool>            g_markOff{ false };                // 0.5.204: markers unsupported or failed
+        std::atomic<std::uint32_t>   g_markStuckLogs{ 0 };
+        std::atomic<std::uint64_t>   g_markRec[kMarkSlots]{};  // newest frame recorded per slot (CPU side)
+        std::atomic<std::uint64_t>   g_markWaits{ 0 };
+        constexpr std::uint64_t      kMarkStuck = 300;  // a slot this far behind (a list never executed) stops counting
+    }
+
+    void MarkRecorded(ID3D12GraphicsCommandList* list, std::uint32_t slot, std::uint64_t frame)
+    {
+        if (!list || slot >= kMarkSlots || frame == 0 || g_markOff.load()) return;
+        ComPtr<ID3D12GraphicsCommandList2> l2;
+        if (FAILED(list->QueryInterface(IID_PPV_ARGS(&l2)))) return;
+        {
+            std::lock_guard lock(g_markLock);
+            if (!g_markBuf) {
+                ComPtr<ID3D12Device> dev;
+                if (FAILED(list->GetDevice(IID_PPV_ARGS(&dev)))) return;
+                // 0.5.204 (re-audit): immediate writes must be supported on direct lists; otherwise keep the old delays
+                D3D12_FEATURE_DATA_D3D12_OPTIONS3 o3{};
+                if (FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &o3, sizeof(o3))) ||
+                    !(o3.WriteBufferImmediateSupportFlags & D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT)) {
+                    g_markOff = true;
+                    REX::WARN("Starfield RT: GPU completion markers not supported on direct command lists: falling back to frame/time delays");
+                    return;
+                }
+                D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC bd{};
+                bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                bd.Width = 256;
+                bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+                bd.SampleDesc.Count = 1;
+                bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                void* m = nullptr;
+                if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_markBuf))) ||
+                    FAILED(g_markBuf->Map(0, nullptr, &m)) || !m) {
+                    g_markBuf.Reset();
+                    g_markOff = true;
+                    REX::WARN("Starfield RT: GPU completion markers unavailable: falling back to frame/time delays");
+                    return;
+                }
+                std::memset(m, 0, 256);
+                g_marks.store(static_cast<const volatile std::uint32_t*>(m));
+                REX::INFO("Starfield RT: GPU completion markers ready (resource reuse waits for the GPU)");
+            }
+        }
+        D3D12_WRITEBUFFERIMMEDIATE_PARAMETER p{ g_markBuf->GetGPUVirtualAddress() + slot * 4, static_cast<UINT>(frame) };
+        const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+        l2->WriteBufferImmediate(1, &p, &mode);
+        std::uint64_t prev = g_markRec[slot].load();
+        while (frame > prev && !g_markRec[slot].compare_exchange_weak(prev, frame)) {}
+    }
+
+    std::uint64_t LatestRecordedFrame()
+    {
+        std::uint64_t m = 0;
+        for (const auto& r : g_markRec) m = (std::max)(m, r.load());
+        return m;
+    }
+
+    bool FrameDone(std::uint64_t frame)
+    {
+        const volatile std::uint32_t* marks = g_marks.load();
+        if (!marks) return true;  // no tracking: callers keep their frame/time delays
+        bool any = false;
+        for (std::uint32_t s = 0; s < kMarkSlots; ++s) {
+            const std::uint64_t rec = g_markRec[s].load();
+            if (!rec) continue;
+            any = true;
+            // the GPU wrote the low 32 bits of the frame number; extend against the recorded frame
+            std::uint64_t gpu = (rec & ~0xFFFFFFFFull) | marks[s];
+            if (gpu > rec) gpu -= 0x100000000ull;
+            if (gpu >= rec) continue;  // all done
+            if (rec - gpu >= kMarkStuck) {
+                // A pass whose marker is 300+ frames behind: a command list the game never executed (dropped). Waiting on it
+                // would stop RT for good, so it no longer counts. Logged, since it is also the one case without proof.
+                if (g_markStuckLogs.fetch_add(1) < 10)
+                    REX::WARN("Starfield RT: [gpu] marker slot {} is {} frames behind (recorded {}, GPU {}): treated as never executed", s, rec - gpu, rec, gpu);
+                continue;
+            }
+            if (gpu < frame) {
+                g_markWaits.fetch_add(1);
+                return false;  // this pass hasn't finished `frame` yet
+            }
+        }
+        (void)any;
+        return true;
+    }
     namespace { std::atomic<bool> g_rigidLod1{ true }; }  // 0.5.184
     bool RigidLod1() { return g_rigidLod1.load(std::memory_order_relaxed); }
     bool ToggleRigidLod1()
@@ -1634,8 +1737,18 @@ namespace rt
             return false;
         }
         // Release buffers retired long enough ago that the GPU can no longer be using them.
-        std::erase_if(g_graveyard, [frame](const auto& g) { return frame - g.first > kGraveyardFrames; });
+        std::erase_if(g_graveyard, [frame](const auto& g) { return frame - g.first > kGraveyardFrames && FrameDone(g.first); });  // 0.5.203
         ReleasePendingFrees(frame);  // 0.2.7: BLAS ranges retired long enough ago go back to their page
+        // 0.5.203 (audit H1): this frame reuses the ring slots of frame - kRing (TLAS address upload, counter read-back, skin
+        // table and candidates). Only once the GPU has finished that frame; otherwise skip the build (last frame's TLAS stays).
+        if (frame >= kRing && !FrameDone(frame - kRing)) {
+            static std::uint64_t s_waitLog = 0;
+            if (frame - s_waitLog >= 600) {
+                s_waitLog = frame;
+                REX::INFO("Starfield RT: [gpu] frame {}: the GPU hasn't finished frame {} yet: scene build skipped this frame", frame, frame - kRing);
+            }
+            return false;
+        }
 
         BufferView meshes{}, pool{};
         if (!LookupGpuTable(table, kTableMeshes, meshes) || !LookupGpuTable(table, kTablePool, pool) || !meshes.resource || !pool.resource || meshes.stride != kMeshStride) {
@@ -1769,7 +1882,7 @@ namespace rt
                     g_tlas.playerCount, g_tlas.sizeCulled, g_vramScale,
                     g_tlas.lastInstances, g_tlas.capacity, g_tlas.resultBytes / 1048576.0, g_tlasAddress.load());
                 const auto& b = g_tlas.breakdown;
-                REX::INFO("Starfield RT: TLAS breakdown: distance <50 m {} | 50-200 {} | 200-1000 {} | 1000+ {}; radius <0.5 m {} | 0.5-2 {} | 2-10 {} | 10+ {}; alpha-tested {}, effect meshes {}, characters {}; duplicates: {} same mesh at the same place, {} sharing a place with another object",
+                REX::INFO("Starfield RT: TLAS breakdown: distance <50 m {} | 50-200 {} | 200-1000 {} | 1000+ {}; radius <0.5 m {} | 0.5-2 {} | 2-10 {} | 10+ {}; alpha-tested {}, effect meshes {}, characters {}; duplicates (bVerboseLog only, else 0): {} same mesh at the same place, {} sharing a place with another object",
                     b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], g_tlas.dupMesh, g_tlas.dupPlace);
             }
         }

@@ -29,6 +29,15 @@ namespace rt
 
     // GPU address of the most recently built TLAS (0 until the first build).
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress();
+    // 0.5.203 (audit H1): GPU completion tracking. Each pass that records plugin work ends with MarkRecorded(list, slot, frame):
+    // a WriteBufferImmediate (marker-out: written once everything before it in the list has finished on the GPU) of the
+    // frame number into a mapped readback slot. FrameDone(f) = every plugin pass of frame f and earlier has finished (true
+    // when tracking isn't available, so the old time-based delays still apply). LatestRecordedFrame() = newest frame marked.
+    enum MarkSlot : std::uint32_t { kMarkScene = 0, kMarkSun, kMarkReflections, kMarkGi, kMarkLamps, kMarkRrGuides, kMarkGlass,
+                                    kMarkGiCapture, kMarkSlots = 16 };
+    void MarkRecorded(ID3D12GraphicsCommandList* list, std::uint32_t slot, std::uint64_t frame);
+    bool FrameDone(std::uint64_t frame);
+    std::uint64_t LatestRecordedFrame();
     // 0.5.184: every rigid object uses its LOD entry 1 mesh (stable while the game swaps detail). Alt+Numpad 1 toggles.
     // The TLAS build and every ray pass read it in the same frame (BuildInstances AlphaTest bit 2, sun AlphaFlags bit 9,
     // reflection Flags bit 21, probe ProbeFlags bit 0).

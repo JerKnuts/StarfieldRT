@@ -58,6 +58,8 @@ Add a line after each run.
 
 | Date | Version | Profile | Result |
 |---|---|---|---|
+| 2026-11-29 | 0.5.203 | RT Clean, Ultra, FG on | Audit H1 (GPU completion markers): game runs fine, no hang; two logged ring waits |
+| 2026-11-29 | 0.5.202 | RT Clean, Ultra | Audit fixes H2, M3, H3: no hang; RR resumes after loads, menus and FG switches; TLAS lower |
 | 2026-11-29 | 0.5.199 | RT Clean, Ultra, The Eye | Ceiling noise and floor shadows better (invisible family-12 box, material 17, now ignored) |
 | 2026-11-29 | 0.5.198 | RT Clean, Ultra | Rug sheen fixed (boosts fade out on rough surfaces) |
 | 2026-11-29 | 0.5.197 | RT Clean, Ultra | Character shadow blobs on empty floors fixed (stable detail for character copies). New: a dark rug too reflective |

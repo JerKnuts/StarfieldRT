@@ -146,7 +146,16 @@ namespace rt
             sl::DLSSOptions o{};
             bool have = false;
             bool rrOk = false;  // RR options accepted for this viewport this session
+            // 0.5.202 (audit H3): this viewport's own guide tags. Before, one global "tagged" flag (set, never cleared) and one
+            // global set of guide resource descriptions served every viewport: a tag on one viewport could authorize RR on
+            // another, and a later failed or missing tag left the flag true.
+            bool tagged = false;          // the last colour tag carried our guides and slSetTag accepted it
+            std::uint64_t tagTick = 0;    // when (ms); RR needs a tag younger than kTagFreshMs
+            sl::Resource res[4]{};        // kept alive for Streamline (valid until present) per viewport
+            sl::Resource cbt{};
+            Microsoft::WRL::ComPtr<ID3D12Resource> cbtKeep;
         };
+        constexpr std::uint64_t kTagFreshMs = 500;
         // 0.5.86: keyed by viewport number. The game takes a NEW viewport number for the main view at every menu toggle
         // (0, 2, 4 ... 100 in one session); 0.5.85's fixed table of 8 had no slot past 7, so RR silently stopped.
         // A viewport set to DLSS off is dropped (the game doesn't use it again).
@@ -193,9 +202,7 @@ namespace rt
         std::atomic<int>              g_checkLogs{ 0 };
         bool CheckLog() { return g_checkLogs.fetch_add(1) < 200; }
         std::atomic<int>          g_rrState{ -1 };   // last logged: 0 = SR, 1 = RR
-        sl::Resource              g_rrRes[4]{};      // kept alive for Streamline across the slSetTag call
-        sl::Resource              g_cbtRes{};        // 0.5.23: colour before transparency (the game's texture)
-        Microsoft::WRL::ComPtr<ID3D12Resource> g_cbtKeep;  // 0.5.23: our reference to it until the next tag
+        // 0.5.202: the guide resource descriptions now live per viewport (ViewportDlss::res / cbt / cbtKeep).
         std::vector<sl::Feature>  g_initFeatures;    // the game's slInit features + RR
 
         std::mutex g_logLock;
@@ -330,26 +337,35 @@ namespace rt
             }
             if (g_rrWanted && tags) {
                 bool colour = false;
-                for (uint32_t i = 0; i < numTags; ++i) colour |= tags[i].type == sl::kBufferTypeScalingInputColor;
+                // 0.5.204 (re-audit): a scaling-input colour tag with an actual resource
+                for (uint32_t i = 0; i < numTags; ++i)
+                    colour |= tags[i].type == sl::kBufferTypeScalingInputColor && tags[i].resource && tags[i].resource->native;
                 ID3D12Resource* g[4]{};
                 std::uint32_t w = 0, h = 0;
-                if (colour && GetRrGuides(g, w, h)) {
+                const bool guides = colour && GetRrGuides(g, w, h);
+                if (colour && !guides) {
+                    // 0.5.202: a colour tag without our guides: this viewport is not RR-ready until the next good tag.
                     std::lock_guard lock(g_rrLock);
+                    if (ViewportDlss* vs = FindViewport(static_cast<uint32_t>(viewport))) vs->tagged = false;
+                }
+                if (guides) {
+                    std::lock_guard lock(g_rrLock);
+                    ViewportDlss& vp = g_vp[static_cast<uint32_t>(viewport)];  // 0.5.202: this viewport's own resources
                     std::vector<sl::ResourceTag> all(tags, tags + numTags);
                     constexpr sl::BufferType kTypes[4] = { sl::kBufferTypeAlbedo, sl::kBufferTypeSpecularAlbedo, sl::kBufferTypeNormalRoughness,
                                                           sl::kBufferTypeSpecularHitDistance };
                     constexpr uint32_t kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
                     sl::Extent ext{ 0, 0, w, h };
                     for (int i = 0; i < 4; ++i) {
-                        g_rrRes[i] = sl::Resource(sl::ResourceType::eTex2d, g[i], kRead);
-                        all.emplace_back(&g_rrRes[i], kTypes[i], sl::ResourceLifecycle::eValidUntilPresent, &ext);
+                        vp.res[i] = sl::Resource(sl::ResourceType::eTex2d, g[i], kRead);
+                        all.emplace_back(&vp.res[i], kTypes[i], sl::ResourceLifecycle::eValidUntilPresent, &ext);
                     }
                     // 0.5.23: the game's lit image from just before transparencies, when it matches the input colour's
                     // size and format (RR's guide: a different format makes it see transparency everywhere).
-                    g_cbtKeep = GetColorBeforeTransparency();
+                    vp.cbtKeep = GetColorBeforeTransparency();
                     bool cbt = false;
-                    if (g_cbtKeep) {
-                        const D3D12_RESOURCE_DESC cd = g_cbtKeep->GetDesc();
+                    if (vp.cbtKeep) {
+                        const D3D12_RESOURCE_DESC cd = vp.cbtKeep->GetDesc();
                         for (uint32_t i = 0; i < numTags; ++i) {
                             if (tags[i].type != sl::kBufferTypeScalingInputColor || !tags[i].resource || !tags[i].resource->native) continue;
                             const D3D12_RESOURCE_DESC id = static_cast<ID3D12Resource*>(tags[i].resource->native)->GetDesc();
@@ -364,12 +380,14 @@ namespace rt
                         }
                     }
                     if (cbt) {
-                        g_cbtRes = sl::Resource(sl::ResourceType::eTex2d, g_cbtKeep.Get(), kRead);
-                        all.emplace_back(&g_cbtRes, sl::kBufferTypeColorBeforeTransparency, sl::ResourceLifecycle::eValidUntilPresent, &ext);
+                        vp.cbt = sl::Resource(sl::ResourceType::eTex2d, vp.cbtKeep.Get(), kRead);
+                        all.emplace_back(&vp.cbt, sl::kBufferTypeColorBeforeTransparency, sl::ResourceLifecycle::eValidUntilPresent, &ext);
                     }
                     const sl::Result r = g_slSetTag(viewport, all.data(), static_cast<uint32_t>(all.size()), cmd);
                     if (!g_rrTagged) REX::INFO("Starfield RT: [RR] guide images tagged with the game's DLSS inputs ({}x{}) -> {}", w, h, static_cast<int>(r));
-                    g_rrTagged = r == sl::Result::eOk;
+                    vp.tagged = r == sl::Result::eOk;
+                    vp.tagTick = GetTickCount64();
+                    g_rrTagged = vp.tagged;  // log only (last tagged viewport)
                     return r;
                 }
             }
@@ -398,7 +416,8 @@ namespace rt
                     std::lock_guard lock(g_rrLock);
                     // 0.5.85: only on a viewport whose own DLSS options are valid and were accepted by RR
                     const ViewportDlss* vs = FindViewport(vp);
-                    use = vs && vs->rrOk && g_rrTagged && g_rrLoaded;
+                    // 0.5.202: this viewport's own guides, tagged within the last kTagFreshMs (audit H3)
+                    use = vs && vs->have && vs->rrOk && vs->tagged && GetTickCount64() - vs->tagTick < kTagFreshMs && g_rrLoaded;
                 }
                 if (g_rrPaused.load()) use = false;
                 // 0.5.105: no RR while the scene loads or settles (every RT effect is paused then, so RR adds nothing),
@@ -541,11 +560,22 @@ namespace rt
                 const uint32_t vpi = static_cast<uint32_t>(viewport);  // 0.5.85: per viewport
                 if (DlssOptionsValid(o)) {
                     ViewportDlss& vs = g_vp[vpi];
+                    // 0.5.202: new mode or size (resize, DLSS mode switch): its guides must be tagged again first.
+                    if (!vs.have || vs.o.mode != o.mode || vs.o.outputWidth != o.outputWidth || vs.o.outputHeight != o.outputHeight) {
+                        vs.tagged = false;
+                        vs.rrOk = false;  // 0.5.204 (re-audit): RR options must be accepted again for the new mode/size
+                    }
                     vs.o = o;
                     vs.have = true;
-                } else if (g_vp.erase(vpi)) {
-                    REX::INFO("Starfield RT: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
-                        vpi, static_cast<int>(o.mode), o.outputWidth, o.outputHeight);
+                } else if (ViewportDlss* vs = FindViewport(vpi)) {
+                    // 0.5.202: marked invalid, not erased: Streamline may still hold its guide resource descriptions until present.
+                    if (vs->have)
+                        REX::INFO("Starfield RT: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
+                            vpi, static_cast<int>(o.mode), o.outputWidth, o.outputHeight);
+                    vs->o = o;
+                    vs->have = false;
+                    vs->rrOk = false;
+                    vs->tagged = false;
                 }
                 if (g_vp.size() > 64) g_vp.clear();  // safety: never grows without bound
             }

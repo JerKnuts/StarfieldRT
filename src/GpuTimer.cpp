@@ -3,6 +3,7 @@
 #include <SFSE/SFSE.h>  // CommonLibSF must come before any Windows headers
 
 #include "GpuTimer.h"
+#include "Blas.h"  // 0.5.203: FrameDone
 #include "StreamlineHooks.h"  // 0.5.90: Frame Generation state
 
 #include <wrl/client.h>
@@ -147,7 +148,9 @@ namespace rt::timer
         std::lock_guard lock(g_lock);
         if (!Init(device)) return;
         const std::uint32_t s = static_cast<std::uint32_t>(frame % kRing);
-        Collect(s);  // this slot was last used kRing frames ago
+        // this slot was last used kRing frames ago; 0.5.203 (audit H1): read it only once the GPU finished that frame
+        // 0.5.204 (re-audit): the query resolve comes after that frame's markers in the same list, so require the NEXT frame
+        if (frame < kRing || rt::FrameDone(frame - kRing + 1)) Collect(s);
         g_slots[s] = Slot{};
         g_slots[s].gen = g_gen;
         g_current = s;
