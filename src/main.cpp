@@ -13,9 +13,8 @@
 
 #include <SFSE/SFSE.h>
 #include <RE/C/CreationRenderer.h>
-#include <RE/I/INIPrefSettingCollection.h>
-#include <RE/I/INISettingCollection.h>
 #include <RE/T/TESGlobal.h>
+#include <RE/P/PlayerCharacter.h>  // 0.5.156: in-world check for start-up warnings
 #include <RE/B/BSTEvent.h>        // 0.3.1: on-screen hotkey messages
 #include <RE/B/BSFixedString.h>
 #include <Windows.h>
@@ -137,6 +136,7 @@ namespace
     std::atomic<bool> g_skipThickGlassLayer{ true };  // [RT] bHideThickGlassLayer: 0.2.48, toggled with iThickGlassLayerKey
     int g_thickGlassKey = VK_NUMPAD6;                 // [RT] iThickGlassLayerKey
     int g_glassSeparateKey = VK_NUMPAD7;
+    bool g_verboseLog = false;  // 0.5.156: [Debug] bVerboseLog: the R1/G1/cube binding surveys (thousands of log lines)
     bool g_onScreenMessages = true;                   // [RT] bOnScreenMessages: 0.3.1 hotkeys show what they switched on the HUD
     int g_rtLampKey = VK_NUMPAD2;                     // [RT] iRTLampKey: 0.4.0 RT lamps on / off (game lamps)
     int g_giKey = VK_NUMPAD1;                         // [RT] iGIKey: 0.3.0 RT GI on -> debug -> off
@@ -150,7 +150,6 @@ namespace
     int   g_replaceGameSunShadows = 2;     // [RT] bReplaceGameSunShadows: 0 keep the game's sun cascades; 2 drop the cascade
                                            // pass's draws (default again since 0.2.21); 3 re-clear the cascade maps after their
                                            // pass (0.2.10). 1 (patch SceneShadowData, 0.2.11-0.2.20) is gone and acts as 2.
-    float g_gameSunShadowDistanceRT = 0.1f; // [RT] fGameSunShadowDistanceWithRT: fMaxShadowDistance while RT is on
     int g_maskTestMode = 0;   // [Debug] iMaskTest: 0 off, 1 checker cells forced to shadow, 2 forced to lit
     int g_maskTestCell = 64;  // [Debug] iMaskTestCell: checker cell size in pixels
     thread_local std::uint32_t t_dispatchCount = 0;  // engine dispatches recorded on this thread
@@ -323,7 +322,7 @@ namespace
     rt::BlasSettings        g_baseBlas;
     rt::SunShadowSettings   g_baseSun;
     rt::ReflectionSettings  g_baseRefl;
-    int                     g_iniReflQuality = 3, g_iniShadowQuality = 3;
+    int                     g_iniReflQuality = 4, g_iniShadowQuality = 4;  // 0.5.157: Ultra default
     int                     g_appliedRefl = -2, g_appliedShadow = -2;
     float                   g_iniMinAngle = -1.0f;  // 0.5.100: [RT] fTlasMinScreenSize (-1 = from the quality level)
 
@@ -526,8 +525,8 @@ namespace
         blas.skinRadius = static_cast<float>(GetPrivateProfileIntW(L"RT", L"iSkinnedRadius", 20, ini.c_str()));
         blas.skinSlots = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSkinnedMax", 32, ini.c_str()));
         // 0.2.34: quality levels. -1 = custom (the individual settings below), 0 off, 1 low, 2 medium, 3 high, 4 ultra.
-        const int reflQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionQuality", 3, ini.c_str())), -1, 4);
-        const int shadowQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iShadowQuality", 3, ini.c_str())), -1, 4);
+        const int reflQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionQuality", 4, ini.c_str())), -1, 4);
+        const int shadowQuality = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iShadowQuality", 4, ini.c_str())), -1, 4);
         blas.tlasMaxExtent = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iTlasMaxInstanceSize", 1000, ini.c_str()));
         {  // 0.5.100: -1 = follow the quality level; 0 = off
             wchar_t buf[32]{};
@@ -550,11 +549,6 @@ namespace
         g_alphaToggleKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iAlphaToggleKey", VK_MULTIPLY, ini.c_str()));
         g_replaceGameSunShadows = static_cast<int>(GetPrivateProfileIntW(L"RT", L"bReplaceGameSunShadows", 2, ini.c_str()));
         if (g_replaceGameSunShadows == 1) g_replaceGameSunShadows = 2;  // 0.2.21: the SceneShadowData patch is gone
-        {
-            wchar_t buf[32]{};
-            GetPrivateProfileStringW(L"RT", L"fGameSunShadowDistanceWithRT", L"0.1", buf, 32, ini.c_str());
-            g_gameSunShadowDistanceRT = (std::max)(0.001f, static_cast<float>(_wtof(buf)));
-        }
         g_baseBlas = blas;
         rt::SunShadowSettings sun;
         sun.mode = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSunShadows", 0, ini.c_str()));
@@ -565,7 +559,7 @@ namespace
         sun.rays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSunShadowRays", 4, ini.c_str()));
         sun.maxBlurPx = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSoftShadowMaxBlur", 4, ini.c_str()));
         sun.softScale = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSoftShadowScale", 2, ini.c_str()));
-        sun.phantomDetect = GetPrivateProfileIntW(L"RT", L"bPhantomDetect", 1, ini.c_str()) != 0;  // 0.5.134
+        sun.phantomDetect = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"bPhantomDetect", 2, ini.c_str())), 0, 2);  // 0.5.134; 0.5.153: 2 = family 12 only
         {
             wchar_t buf[32]{};
             GetPrivateProfileStringW(L"RT", L"fSunAngularRadiusDeg", L"0.15", buf, 32, ini.c_str());
@@ -588,6 +582,7 @@ namespace
         g_baseSun = sun;
         g_sunToggleKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSunToggleKey", VK_NUMPAD3, ini.c_str()));
         g_probeKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iProbeKey", VK_DECIMAL, ini.c_str()));
+        g_verboseLog = GetPrivateProfileIntW(L"Debug", L"bVerboseLog", 0, ini.c_str()) != 0;  // 0.5.156
         g_reflectDebugKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionDebugKey", VK_NUMPAD0, ini.c_str()));
         {
             rt::ReflectionSettings refl;
@@ -607,9 +602,9 @@ namespace
             refl.fadeEnd = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fReflectionBlurPx", L"10", buf, 32, ini.c_str());
             refl.blurPx = static_cast<float>(_wtof(buf));
-            GetPrivateProfileStringW(L"RT", L"fReflectionGloss", L"0.65", buf, 32, ini.c_str());  // 0.5.24
+            GetPrivateProfileStringW(L"RT", L"fReflectionGloss", L"0.55", buf, 32, ini.c_str());  // 0.5.24
             refl.glossRoughScale = (std::clamp)(static_cast<float>(_wtof(buf)), 0.2f, 1.0f);
-            GetPrivateProfileStringW(L"RT", L"fReflectionStrength", L"1.0", buf, 32, ini.c_str());  // 0.5.133: default 0.5 -> 1
+            GetPrivateProfileStringW(L"RT", L"fReflectionStrength", L"1.3", buf, 32, ini.c_str());  // 0.5.133: default 0.5 -> 1
             refl.glossStrength = (std::clamp)(static_cast<float>(_wtof(buf)), 0.5f, 3.0f);
             refl.replaceAll = GetPrivateProfileIntW(L"RT", L"bReplaceGameReflections", 1, ini.c_str()) != 0;
             GetPrivateProfileStringW(L"RT", L"fReflectionProbeAmbient", L"2.5", buf, 32, ini.c_str());
@@ -635,13 +630,13 @@ namespace
             refl.thinGlassStrength = static_cast<float>(_wtof(buf));
             g_thinGlassKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iThinGlassKey", VK_NUMPAD4, ini.c_str()));
             refl.localLights = GetPrivateProfileIntW(L"RT", L"bReflectionLocalLights", 1, ini.c_str()) != 0;  // 0.2.58
-            GetPrivateProfileStringW(L"RT", L"fReflectionLocalLightScale", L"1.0", buf, 32, ini.c_str());
+            GetPrivateProfileStringW(L"RT", L"fReflectionLocalLightScale", L"0.5", buf, 32, ini.c_str());  // 0.5.194: default 0.5 (0.5.193 had 0.25)
             refl.localLightScale = static_cast<float>(_wtof(buf));
             refl.localShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iReflectionLocalShadowRays", 4, ini.c_str()));
             g_localLightKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iLocalLightKey", VK_NUMPAD5, ini.c_str()));
             // 0.3.0: RT diffuse GI
             refl.giMode = (std::clamp)(static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGI", 1, ini.c_str())), 0, 2);
-            GetPrivateProfileStringW(L"RT", L"fGIStrength", L"1.0", buf, 32, ini.c_str());
+            GetPrivateProfileStringW(L"RT", L"fGIStrength", L"0.85", buf, 32, ini.c_str());
             refl.giStrength = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fGIBounce", L"0.5", buf, 32, ini.c_str());
             refl.giBounce = static_cast<float>(_wtof(buf));
@@ -658,9 +653,11 @@ namespace
             g_giKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGIKey", VK_NUMPAD1, ini.c_str()));
             GetPrivateProfileStringW(L"RT", L"fGIScreenLight", L"1.0", buf, 32, ini.c_str());  // 0.3.3
             refl.giScreenLight = static_cast<float>(_wtof(buf));
+            GetPrivateProfileStringW(L"RT", L"fScreenGlowBoost", L"2.0", buf, 32, ini.c_str());  // 0.5.144
+            refl.screenGlowBoost = static_cast<float>(_wtof(buf));
             g_onScreenMessages = GetPrivateProfileIntW(L"RT", L"bOnScreenMessages", 1, ini.c_str()) != 0;  // 0.3.1
             refl.rtLamps = GetPrivateProfileIntW(L"RT", L"bRTLamps", 1, ini.c_str()) != 0;  // 0.4.0
-            refl.hitLampShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iHitLampShadowRays", 0, ini.c_str()));  // 0.4.5
+            refl.hitLampShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iHitLampShadowRays", 2, ini.c_str()));  // 0.4.5; 0.5.191: default 2
             refl.giLampShadowRays = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGILampShadowRays", 2, ini.c_str()));  // 0.5.136
             GetPrivateProfileStringW(L"RT", L"fRTLampScale", L"1.0", buf, 32, ini.c_str());
             refl.rtLampScale = static_cast<float>(_wtof(buf));
@@ -682,54 +679,6 @@ namespace
             sun.mode, sun.maxDistance, sun.biasBase, sun.biasPerUnit, blas.tlasMaxExtent, blas.alphaTest);
         REX::INFO("Starfield RT: settings bEnableBLAS={} iBlasBuildsPerFrame={} iBlasBudgetMB={} bEnableTLAS={} iTlasMaxInstances={}",
             blas.enabled, blas.buildsPerFrame, blas.budgetMB, blas.tlasEnabled, blas.tlasMaxInstances);
-    }
-
-    // ---------------------------------------------------------------- game sun shadow maps (0.1.24)
-
-    // While RT sun shadows are on, shrink the game's directional shadow distance (fMaxShadowDistance:Shadows)
-    // so its sun cascades cover nothing and the RT shadow alone decides what is in sunlight. Toggling RT off
-    // (F11) restores the original value, so the same key compares RT with the game's own shadows.
-    namespace game_shadows
-    {
-        constexpr std::string_view kKey = "fMaxShadowDistance:Shadows";
-        RE::Setting* g_setting = nullptr;
-        bool         g_lookedUp = false;
-        float        g_original = 0.0f;
-        int          g_applied = -1;  // -1 unknown, 0 original value, 1 RT value
-
-        RE::Setting* Find()
-        {
-            if (auto* ini = RE::INISettingCollection::GetSingleton()) {
-                if (auto* s = ini->GetSetting(kKey)) return s;
-            }
-            if (auto* prefs = RE::INIPrefSettingCollection::GetSingleton()) {
-                if (auto* s = prefs->GetSetting(kKey)) return s;
-            }
-            return nullptr;
-        }
-
-        void Update(bool rtOn)
-        {
-            if (!g_replaceGameSunShadows) return;
-            if (!g_lookedUp) {
-                g_lookedUp = true;
-                g_setting = Find();
-                if (!g_setting || g_setting->GetType() != RE::Setting::Type::kFloat) {
-                    REX::WARN("Starfield RT: {} not found; the game's sun shadow maps stay on", kKey);
-                    g_setting = nullptr;
-                    return;
-                }
-                g_original = g_setting->GetValue(0.0f);
-                REX::INFO("Starfield RT: {} = {} (original)", kKey, g_original);
-            }
-            if (!g_setting) return;
-            const int want = rtOn ? 1 : 0;
-            if (want == g_applied) return;
-            g_applied = want;
-            g_setting->SetValue(rtOn ? g_gameSunShadowDistanceRT : g_original);
-            REX::INFO("Starfield RT: {} -> {} (game sun shadow maps {})", kKey, g_setting->GetValue(0.0f),
-                rtOn ? "off, RT shadows replace them" : "restored");
-        }
     }
 
     // ---------------------------------------------------------------- utilities
@@ -865,6 +814,7 @@ namespace
     std::unordered_map<std::size_t, float>       g_dsvClearValue;
     thread_local bool                            t_collectDsvs = false;
     thread_local std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> t_passDsvs;
+    thread_local std::vector<D3D12_VIEWPORT>     t_passViewports;  // 0.5.163: viewports set during the sun shadow-map pass
     void NoteDsv(const D3D12_CPU_DESCRIPTOR_HANDLE& h)
     {
         if (!t_collectDsvs || !h.ptr) return;
@@ -872,9 +822,78 @@ namespace
         t_passDsvs.push_back(h);
     }
 
+    // 0.5.162 diagnostic: which depth textures each ShadowMapInstance run draws into. Emptying that pass to remove the
+    // game's sun cascades also emptied another light's shadow map at the MAST plaza (RT03), whose light then shone
+    // through the roof on and off. Logged whenever a frame's set of runs differs from the last logged one, and every
+    // 600 frames, so the sun cascades can be told apart from other shadow maps.
+
     thread_local PassObservation* t_obs = nullptr;  // innermost pass being executed on this thread
     thread_local ListState        t_state;
     thread_local bool             t_injecting = false;  // our own calls: don't track them
+
+    std::atomic<std::uint32_t> g_smLogs{ 0 };
+    bool ReadRows(D3D12_GPU_VIRTUAL_ADDRESS va, std::uint32_t firstRow, std::uint32_t rows, float* out);  // defined further down
+    void NoteShadowMapRun(std::uint64_t frame, bool emptied)
+    {
+        // 0.5.164: only runs whose draws were dropped (that is where the other light's shadow map is lost), 40 at most,
+        // with every constant buffer bound at the end of the run (first 8 rows), to tell sun cascades (orthographic)
+        // from other lights' shadow maps (perspective).
+        if (!emptied) return;
+        const std::uint32_t n = g_smLogs.fetch_add(1);
+        if (n >= 40) return;
+        std::string run;
+        for (const auto& h : t_passDsvs) {
+            rt::DsvInfo d{};
+            if (rt::LookupDsv(h.ptr, d)) run += std::format(" tex {:p} {}x{}", static_cast<void*>(d.res), d.width, d.height);
+        }
+        run += " | viewports:";
+        for (const auto& v : t_passViewports) run += std::format(" ({:.0f},{:.0f} {:.0f}x{:.0f})", v.TopLeftX, v.TopLeftY, v.Width, v.Height);
+        REX::INFO("Starfield RT: [shadowmaps] emptied run {} (frame {}, thread {}):{}", n + 1, frame, GetCurrentThreadId(), run);
+        auto dump = [&](const char* where, D3D12_GPU_VIRTUAL_ADDRESS va, std::uint64_t size) {
+            float rows[32]{};
+            const std::uint32_t nRows = static_cast<std::uint32_t>((std::min<std::uint64_t>)(size / 16, 8));
+            if (!nRows || !ReadRows(va, 0, nRows, rows)) {
+                REX::INFO("Starfield RT: [shadowmaps]   {} cbv {:#x} ({} B): not CPU-readable", where, va, size);
+                return;
+            }
+            std::string line;
+            for (std::uint32_t r = 0; r < nRows; ++r)
+                line += std::format(" [{:.4g} {:.4g} {:.4g} {:.4g}]", rows[r * 4], rows[r * 4 + 1], rows[r * 4 + 2], rows[r * 4 + 3]);
+            REX::INFO("Starfield RT: [shadowmaps]   {} cbv {:#x} ({} B):{}", where, va, size, line);
+        };
+        for (std::size_t i = 0; i < t_state.graphicsRootCbv.size(); ++i) {
+            if (t_state.graphicsRootCbv[i]) dump(std::format("root param {}", i).c_str(), t_state.graphicsRootCbv[i], 256);
+        }
+        for (std::size_t t = 0; t < t_state.graphicsTables.size(); ++t) {
+            if (!t_state.graphicsTables[t].ptr) continue;
+            for (std::uint32_t k = 0; k < 6; ++k) {
+                rt::BufferView v{};
+                if (rt::LookupGpuTable(t_state.graphicsTables[t], k, v) && v.cbv) dump(std::format("table {} +{}", t, k).c_str(), v.gpuva, v.sizeBytes);
+            }
+        }
+        for (std::size_t i = 0; i < t_state.computeRootVa.size(); ++i) {
+            if (t_state.computeRootKind[i] == 1 && t_state.computeRootVa[i]) dump(std::format("compute root {}", i).c_str(), t_state.computeRootVa[i], 256);
+        }
+        for (std::size_t t = 0; t < t_state.computeTables.size(); ++t) {
+            if (!t_state.computeTables[t].ptr) continue;
+            for (std::uint32_t k = 0; k < 6; ++k) {
+                rt::BufferView v{};
+                if (rt::LookupGpuTable(t_state.computeTables[t], k, v) && v.cbv) dump(std::format("compute table {} +{}", t, k).c_str(), v.gpuva, v.sizeBytes);
+            }
+        }
+    }
+    struct ShadowMapRunLog
+    {
+        bool on = false;
+        bool emptied = false;
+        ~ShadowMapRunLog()
+        {
+            if (!on) return;
+            t_collectDsvs = false;
+            NoteShadowMapRun(g_frameCounterForLog(), emptied);
+        }
+        static std::uint64_t g_frameCounterForLog();
+    };
 
     ListState& StateFor(ID3D12GraphicsCommandList* list)
     {
@@ -1051,7 +1070,7 @@ namespace
     std::uint64_t CurrentFrame();
     void CubeSurvey(bool compute, UINT index, D3D12_GPU_DESCRIPTOR_HANDLE h)
     {
-        if (!h.ptr || CurrentFrame() > g_cubeSurveyUntil.load(std::memory_order_relaxed)) return;
+        if (!g_verboseLog || !h.ptr || CurrentFrame() > g_cubeSurveyUntil.load(std::memory_order_relaxed)) return;
         for (std::uint32_t e = 0; e < 32; ++e) {
             rt::BufferView v{};
             if (!rt::LookupGpuTableAny(h, e, v) || !v.texture) continue;
@@ -1303,10 +1322,10 @@ namespace
 
     // 0.3.1: hotkey feedback. Logs the line and shows it as a HUD message (the game's own top-left notification), sent
     // from the game's main thread through the SFSE task queue (hotkeys are polled on a render thread).
-    void Announce(std::string_view what, std::string_view state)
+    void Announce(std::string_view what, std::string_view state, bool always = false)  // 0.5.156: always = even with bOnScreenMessages=0
     {
         REX::INFO("Starfield RT: {} -> {}", what, state);
-        if (!g_onScreenMessages) return;
+        if (!g_onScreenMessages && !always) return;
         const auto* tasks = SFSE::GetTaskInterface();
         if (!tasks) return;
         std::string text = std::format("Starfield RT - {}: {}", what, state);
@@ -1491,6 +1510,7 @@ namespace
     }
     void STDMETHODCALLTYPE H_RSSetViewports(L* l, UINT n, const D3D12_VIEWPORT* v)
     {
+        if (t_collectDsvs && n > 0 && v && t_passViewports.size() < 16) t_passViewports.push_back(v[0]);  // 0.5.163
         if (n > 0 && v) StateFor(l).viewport = v[0];
         Orig<void(STDMETHODCALLTYPE*)(L*, UINT, const D3D12_VIEWPORT*)>(kRSSetViewports)(l, n, v);
     }
@@ -1606,20 +1626,27 @@ namespace
         return renderer ? reinterpret_cast<ID3D12Device*>(renderer->GetDevice()) : nullptr;
     }
 
-    void ReportDevice(ID3D12Device* device)
+    bool g_noDxr = false;  // 0.5.156: the GPU/driver has no DXR 1.1; every RT effect stays off
+
+    // Logs the device; returns true when it supports DXR 1.1 (inline ray queries), which every RT pass needs.
+    bool ReportDevice(ID3D12Device* device)
     {
         ID3D12Device5* device5 = nullptr;
         if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device5))) || !device5) {
             REX::WARN("Starfield RT: ID3D12Device5 unavailable - DXR unsupported");
-            return;
+            return false;
         }
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 opt5{};
+        bool ok = false;
         if (SUCCEEDED(device5->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &opt5, sizeof(opt5)))) {
+            ok = opt5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
             REX::INFO("Starfield RT: device {:p} ({}), raytracing tier {}.{}", static_cast<void*>(device),
                 ModuleNameOf(*reinterpret_cast<void**>(device)), static_cast<int>(opt5.RaytracingTier) / 10,
                 static_cast<int>(opt5.RaytracingTier) % 10);
         }
         device5->Release();
+        if (!ok) REX::WARN("Starfield RT: this GPU or driver has no DXR 1.1 ray tracing; every RT effect stays off");
+        return ok;
     }
 
     // ---------------------------------------------------------------- 0.1.8: contact-shadow mask test
@@ -1806,6 +1833,90 @@ namespace
             n, used, inPool, skinned, verts, indices / 3, maxVerts);
     }
 
+    // 0.5.159: the RT build culls the scene around the camera position in the BlurY pass's PerSceneConstants. At some
+    // places (the MAST plaza, RT03) that position was sometimes about 1 km from the player, so the roof overhead was culled
+    // and sunlight flooded in for seconds at a time. The reflection pass's camera (the main view) is read on the CPU each
+    // frame; when the build's camera is more than 30 m away from it (or unreadable), the build gets that camera instead,
+    // through a small buffer of our own (the build's shaders only read row 0, the camera position).
+    std::mutex                       g_camLock;
+    float                            g_viewCam[3]{};
+    std::uint64_t                    g_viewCamFrame = ~0ull;
+    Microsoft::WRL::ComPtr<ID3D12Resource> g_camBuf;
+    std::uint8_t*                    g_camMapped = nullptr;
+    std::atomic<std::uint64_t>       g_camReplaced{ 0 };
+
+    bool ReadCameraRow(D3D12_GPU_VIRTUAL_ADDRESS va, float (&out)[3])
+    {
+        if (!va) return false;
+        std::uint64_t off = 0;
+        ID3D12Resource* r = rt::FindUploadBuffer(va, off);
+        if (!r || off + 16 > r->GetDesc().Width) return false;
+        void* base = nullptr;
+        const D3D12_RANGE readRange{ static_cast<SIZE_T>(off), static_cast<SIZE_T>(off + 16) };
+        if (FAILED(r->Map(0, &readRange, &base)) || !base) return false;
+        std::memcpy(out, static_cast<const std::uint8_t*>(base) + off, 12);
+        const D3D12_RANGE noWrite{ 0, 0 };
+        r->Unmap(0, &noWrite);
+        return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+    }
+
+    void NoteViewCamera(D3D12_GPU_VIRTUAL_ADDRESS va, std::uint64_t frame)
+    {
+        float c[3];
+        if (!ReadCameraRow(va, c)) return;
+        std::lock_guard lock(g_camLock);
+        std::memcpy(g_viewCam, c, sizeof(c));
+        g_viewCamFrame = frame;
+    }
+
+    // Returns the PerScene address the RT build should use this frame.
+    D3D12_GPU_VIRTUAL_ADDRESS BuildCamera(D3D12_GPU_VIRTUAL_ADDRESS sceneVa, std::uint64_t frame)
+    {
+        float view[3];
+        {
+            std::lock_guard lock(g_camLock);
+            if (g_viewCamFrame == ~0ull || g_viewCamFrame + 3 < frame) return sceneVa;  // no recent main-view camera
+            std::memcpy(view, g_viewCam, sizeof(view));
+        }
+        float build[3];
+        const bool readable = ReadCameraRow(sceneVa, build);
+        const float dx = build[0] - view[0], dy = build[1] - view[1], dz = build[2] - view[2];
+        const float dist = readable ? std::sqrt(dx * dx + dy * dy + dz * dz) : -1.0f;
+        if (readable && dist <= 30.0f) return sceneVa;
+        if (!g_camBuf) {
+            ID3D12Device* device = GetEngineDevice();
+            if (!device) return sceneVa;
+            D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_UPLOAD };
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            d.Width = 16 * 256;  // 16 frames of one 256 B constant buffer each
+            d.Height = d.DepthOrArraySize = d.MipLevels = 1;
+            d.SampleDesc.Count = 1;
+            d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            void* mapped = nullptr;
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                    IID_PPV_ARGS(&g_camBuf))) ||
+                FAILED(g_camBuf->Map(0, nullptr, &mapped))) {
+                g_camBuf.Reset();
+                return sceneVa;
+            }
+            g_camBuf->SetName(L"StarfieldRT build camera");
+            g_camMapped = static_cast<std::uint8_t*>(mapped);
+        }
+        const std::uint64_t slot = frame % 16;
+        const float row[4] = { view[0], view[1], view[2], 1.0f };
+        std::memcpy(g_camMapped + slot * 256, row, sizeof(row));
+        const auto n = g_camReplaced.fetch_add(1);
+        if (n < 5 || n % 600 == 0) {
+            REX::INFO("Starfield RT: [camera] RT build camera {} the player's view{} (main view ({:.1f}, {:.1f}, {:.1f}); "
+                      "{} replacement(s) so far): using the main view's camera",
+                readable ? std::format("{:.0f} m away from", dist) : std::string("unreadable, so it can't be checked against"),
+                readable ? std::format(" (at ({:.1f}, {:.1f}, {:.1f}))", build[0], build[1], build[2]) : std::string(),
+                view[0], view[1], view[2], n + 1);
+        }
+        return g_camBuf->GetGPUVirtualAddress() + slot * 256;
+    }
+
     // 0.2.53: the global scene table (instances at +2, 96 B records). The RT build reads it from the contact-shadow blur
     // pass's compute root table 1, but at some locations that slot holds something else (an address in no tracked
     // heap), and nothing was built. Every valid sighting is remembered; a pass whose table 1 isn't valid uses it.
@@ -1883,6 +1994,7 @@ namespace
 
     std::atomic<int> g_blurYCount{ 0 };
     std::atomic<std::uint64_t> g_frameCounter{ 0 };       // incremented at DeferredComposite
+    std::uint64_t ShadowMapRunLog::g_frameCounterForLog() { return g_frameCounter.load(); }  // 0.5.162
     std::uint64_t CurrentFrame() { return g_frameCounter.load(); }  // 0.5.36
     std::atomic<std::uint64_t> g_lastRtFrame{ ~0ull };   // frame of the last RT update
     // 0.2.25: the command list this frame's TLAS was built on (reflections only trace on that list).
@@ -1928,7 +2040,87 @@ namespace
     int                 g_contactPass = -1;    // index of ScreenSpaceShadows (ContactShadows#0)
     thread_local D3D12_GPU_VIRTUAL_ADDRESS t_contactDataVa = 0;
     thread_local ID3D12GraphicsCommandList* t_contactList = nullptr;
+    // 0.5.160: the contact-shadow constants (sun direction) were only used when ContactShadows had run on the same
+    // thread and command list as BlurY. The engine spreads passes over worker threads, so at some places (the MAST plaza,
+    // RT03) the RT sun pass was skipped on many frames. With the game's sun cascades emptied, those frames were fully
+    // sunlit: the "sunlight going crazy" flipping. Now the newest constants from any thread are used (this or last frame).
+    std::atomic<D3D12_GPU_VIRTUAL_ADDRESS> g_contactDataVa{ 0 };
+    std::atomic<std::uint64_t>     g_contactDataFrame{ ~0ull };
+    // 0.5.160: the game's sun cascades are only emptied while the RT sun pass actually applied recently. If it stops
+    // applying for any reason, the game's own shadows come back instead of full sunlight.
+    std::atomic<std::uint64_t>     g_sunAppliedFrame{ ~0ull };
+    std::atomic<std::uint32_t>     g_sunSkipped{ 0 };
+    std::atomic<const char*>       g_sunSkipReason{ nullptr };
     std::atomic<int>    g_sunLogged{ 0 };
+    D3D12_GPU_VIRTUAL_ADDRESS ContactDataFor(ID3D12GraphicsCommandList* list, std::uint64_t frame)  // 0.5.160
+    {
+        if (t_contactList == list && t_contactDataVa) return t_contactDataVa;
+        const std::uint64_t f = g_contactDataFrame.load();
+        return (f != ~0ull && f + 2 >= frame) ? g_contactDataVa.load() : 0;
+    }
+
+    // 0.5.161 diagnostic: the world-space sun direction the RT sun pass will use (same maths as SunDirectionWorld in
+    // RtSunShadow.hlsl), read on the CPU. Logs jumps of more than 2 degrees between frames, and how often the game's
+    // contact-shadow pass runs per frame, to test whether the sun pass is sometimes handed another light's direction.
+    bool ReadRows(D3D12_GPU_VIRTUAL_ADDRESS va, std::uint32_t firstRow, std::uint32_t rows, float* out)
+    {
+        if (!va) return false;
+        std::uint64_t off = 0;
+        ID3D12Resource* r = rt::FindUploadBuffer(va, off);
+        const std::uint64_t begin = off + firstRow * 16ull, end = begin + rows * 16ull;
+        if (!r || end > r->GetDesc().Width) return false;
+        void* base = nullptr;
+        const D3D12_RANGE readRange{ static_cast<SIZE_T>(begin), static_cast<SIZE_T>(end) };
+        if (FAILED(r->Map(0, &readRange, &base)) || !base) return false;
+        std::memcpy(out, static_cast<const std::uint8_t*>(base) + begin, rows * 16ull);
+        const D3D12_RANGE noWrite{ 0, 0 };
+        r->Unmap(0, &noWrite);
+        return true;
+    }
+    std::atomic<std::uint32_t> g_contactRunsThisFrame{ 0 }, g_contactRunsMax{ 0 };
+    std::atomic<std::uint64_t> g_contactRunsFrame{ ~0ull };
+    std::atomic<std::uint32_t> g_sunJumps{ 0 }, g_sunJumpsLogged{ 0 }, g_sunShared{ 0 };
+    float g_lastSun[3]{};
+    bool  g_haveLastSun = false;
+    void CheckSunDirection(D3D12_GPU_VIRTUAL_ADDRESS contact, D3D12_GPU_VIRTUAL_ADDRESS perScene, bool shared, std::uint64_t frame)
+    {
+        float c[4], r13[4], r16[4];
+        if (!ReadRows(contact, 5, 1, c) || !ReadRows(perScene, 13, 1, r13) || !ReadRows(perScene, 16, 1, r16)) return;
+        auto norm = [](float* v) {
+            const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (l > 1e-6f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+        };
+        float f[3] = { r16[0], r16[1], r16[2] };
+        norm(f);
+        const float d = r13[0] * f[0] + r13[1] * f[1] + r13[2] * f[2];
+        float rr[3] = { r13[0] - d * f[0], r13[1] - d * f[1], r13[2] - d * f[2] };
+        norm(rr);
+        const float u[3] = { rr[1] * f[2] - rr[2] * f[1], rr[2] * f[0] - rr[0] * f[2], rr[0] * f[1] - rr[1] * f[0] };
+        float w[3] = { rr[0] * c[0] + u[0] * c[1] + f[0] * c[2], rr[1] * c[0] + u[1] * c[1] + f[1] * c[2], rr[2] * c[0] + u[2] * c[1] + f[2] * c[2] };
+        norm(w);
+        if (!std::isfinite(w[0]) || !std::isfinite(w[1]) || !std::isfinite(w[2])) return;
+        if (shared) g_sunShared.fetch_add(1);
+        if (g_haveLastSun) {
+            const float dot = (std::clamp)(w[0] * g_lastSun[0] + w[1] * g_lastSun[1] + w[2] * g_lastSun[2], -1.0f, 1.0f);
+            const float deg = std::acos(dot) * 57.29578f;
+            if (deg > 2.0f) {
+                g_sunJumps.fetch_add(1);
+                if (g_sunJumpsLogged.fetch_add(1) < 20) {
+                    REX::INFO("Starfield RT: [sun] frame {}: sun direction jumped {:.1f} deg: ({:.3f}, {:.3f}, {:.3f}) -> ({:.3f}, {:.3f}, {:.3f}), "
+                              "elevation {:.1f} -> {:.1f} deg; camera-space light ({:.3f}, {:.3f}, {:.3f}); constants from {}",
+                        frame, deg, g_lastSun[0], g_lastSun[1], g_lastSun[2], w[0], w[1], w[2], std::asin(g_lastSun[2]) * 57.29578f,
+                        std::asin(w[2]) * 57.29578f, c[0], c[1], c[2], shared ? "another thread" : "this thread");
+                }
+            }
+        }
+        std::memcpy(g_lastSun, w, sizeof(w));
+        g_haveLastSun = true;
+        if (frame % 600 == 0) {
+            REX::INFO("Starfield RT: [sun] last 600 frames: {} jump(s) over 2 deg, sun constants from another thread {} time(s), "
+                      "contact-shadow pass ran up to {} time(s) in one frame; sun now ({:.3f}, {:.3f}, {:.3f}), elevation {:.1f} deg",
+                g_sunJumps.exchange(0), g_sunShared.exchange(0), g_contactRunsMax.exchange(0), w[0], w[1], w[2], std::asin(w[2]) * 57.29578f);
+        }
+    }
     bool                g_listHooksReady = false;
     std::atomic<std::uint32_t> g_sequence{ 0 };  // global order of logged executes
 
@@ -1967,6 +2159,34 @@ namespace
         const int id = g_glassSurveyId.fetch_add(1) + 1;
         g_glassSurveyUntil = g_frameCounter.load() + 3;
         REX::INFO("Starfield RT: [G1] glass survey #{} armed ({}) for frames {}..{}", id, why, g_frameCounter.load(), g_frameCounter.load() + 3);
+    }
+
+    // 0.5.156: start-up problems (no DXR 1.1, wrong Streamline files for Ray Reconstruction) are shown on screen once
+    // the player is in the world, so nobody has to find them in the log. Checked on the main thread every ~5 s.
+    std::atomic<bool> g_startupWarned{ false };
+    std::atomic<bool> g_startupCheckQueued{ false };
+
+    void ShowStartupWarnings(std::uint64_t frame)
+    {
+        if (g_startupWarned.load() || frame < 600 || frame % 300 != 0) return;
+        std::string msg;
+        if (g_noDxr) {
+            msg = "this GPU or driver has no DXR 1.1 ray tracing, so every RT effect is off";
+        } else if (!rt::RayReconstructionBlockedReason().empty()) {
+            msg = std::format("DLSS Ray Reconstruction is off ({}). Install the complete Streamline 2.14.16 set from the readme",
+                rt::RayReconstructionBlockedReason());
+        }
+        if (msg.empty()) {
+            g_startupWarned = true;
+            return;
+        }
+        const auto* tasks = SFSE::GetTaskInterface();
+        if (!tasks || g_startupCheckQueued.exchange(true)) return;
+        tasks->AddTask([msg = std::move(msg)] {
+            const auto* player = RE::PlayerCharacter::GetSingleton();
+            if (player && player->parentCell && !g_startupWarned.exchange(true)) Announce("Warning", msg, true);
+            g_startupCheckQueued = false;
+        });
     }
 
     template <std::size_t I>
@@ -2127,7 +2347,7 @@ namespace
             // 0.2.22: R1 survey. First in-game execution, then once per F8 press.
             const bool inGame = rt::GetTlasAddress() != 0;
             g_giExecFrame = g_frameCounter.load();  // 0.5.8
-            const bool survey = g_listHooksReady && inGame &&
+            const bool survey = g_verboseLog && g_listHooksReady && inGame &&
                                 (!g_indirectSurveyDone.exchange(true) || g_indirectSurveyRequest.exchange(false));
             static std::atomic<std::uint64_t> runs{ 0 };
             if (survey) {
@@ -2175,6 +2395,7 @@ namespace
                         if (t_state.graphicsTables[3].ptr && rt::LookupGpuTable(t_state.graphicsTables[3], 0, perScene) && perScene.cbv &&
                             perScene.sizeBytes >= 20 * 16) {
                             in.perScene = perScene.gpuva;
+                            NoteViewCamera(perScene.gpuva, now);  // 0.5.159: the main view's camera, for the RT build
                         }
                         in.tlas = rt::GetTlasAddress();
                         // 0.2.26 (R3): scene records from the global scene table (root table 1, same layout as compute).
@@ -2199,7 +2420,7 @@ namespace
                                 in.alphaParamsCount = static_cast<std::uint32_t>(rec.sizeBytes / 32);
                             }
                         }
-                        in.contactData = (t_contactList == list) ? t_contactDataVa : 0;
+                        in.contactData = ContactDataFor(list, now);  // 0.5.160
                         DXGI_FORMAT fmt{};
                         rt::LookupRtv(t_state.rtvs[1].ptr, in.target, fmt);
                         t_injecting = true;
@@ -2270,8 +2491,17 @@ namespace
         // cascade maps stay empty (fully lit) and the RT shadow alone decides what is in sunlight.
         // 0.5.106: only once RT has fully faded in after a load. Before, the cascades were dropped while the RT sun pass was
         // paused for the load: no sun shadows at all for several seconds, then RT shadows snapped on.
+        ShadowMapRunLog smLog;  // 0.5.162 diagnostic: logs this run's depth targets when the pass returns
+        if (I == kSunShadowMapPass && g_verboseLog && g_listHooksReady && !t_injecting) {  // 0.5.174: verbose log only
+            smLog.on = true;
+            t_collectDsvs = true;
+            t_passDsvs.clear();
+            t_passViewports.clear();
+        }
+        const std::uint64_t sunApplied = g_sunAppliedFrame.load();  // 0.5.160: only while the RT sun pass is really applying
         const bool replaceSun = I == kSunShadowMapPass && g_replaceGameSunShadows != 0 && rt::CurrentSunMode() != 0 && rt::GetTlasAddress() != 0 &&
-                                rt::RtFadeIn() >= 1.0f;
+                                rt::RtFadeIn() >= 1.0f && sunApplied != ~0ull && sunApplied + 2 >= g_frameCounter.load();
+        smLog.emptied = replaceSun || (g_skipPass.load(std::memory_order_relaxed) == static_cast<int>(I) && rt::CurrentSunMode() != 0);
         if (replaceSun && g_replaceGameSunShadows == 3) {
             // 0.2.10 default: let the pass draw normally (dropping its draws coincided with Frame Generation hangs),
             // then clear the depth targets it bound with the value the game clears them with, so the sun cascade
@@ -2312,8 +2542,8 @@ namespace
         }
         std::call_once(g_setupOnce, [] {
             if (auto* device = GetEngineDevice()) {
-                ReportDevice(device);
-                g_listHooksReady = InstallCommandListHooks(device);
+                g_noDxr = !ReportDevice(device);
+                g_listHooksReady = !g_noDxr && InstallCommandListHooks(device);
             }
             // Never touch windows from a render thread: run on a throwaway thread so nothing
             // here can block the frame (no-op unless the PIX capturer is loaded).
@@ -2345,20 +2575,21 @@ namespace
             // glossy sign panels next to the RT reflection: the same image with RT on and off).
             // 0.5.133: and only while RT is fully running: during a load (the tram ride is one, 13-25 s) RT reflections and
             // GI are paused, and with the probes blanked too, interiors had no reflection and lost light ("tram went dark").
-            rt::EnableCubemapBlanking(g_hideGameCubemaps && rt::ReflectionDebugMode() == 5 && !rt::SceneSettling() && rt::RtFadeIn() >= 1.0f);
+            rt::EnableCubemapBlanking(g_hideGameCubemaps && rt::GetTlasAddress() != 0 && rt::ReflectionDebugMode() == 5 && !rt::SceneSettling() && rt::RtFadeIn() >= 1.0f);
             rt::timer::FrameTick(g_frameCounter.load(), rt::CurrentSunMode(), rt::SoftShadowsOn(), rt::AlphaTestOn());
             if (g_frameCounter.load() % 600 == 300) {
                 rt::LogVram(GetEngineDevice(), "every 600 frames");  // 0.2.33
                 REX::INFO("Starfield RT: buffers held through descriptor slots: {}", rt::HeldBufferCount());  // 0.5.14
             }
             PollGameOptions(g_frameCounter.load());  // 0.2.36: in-game quality levels
+            ShowStartupWarnings(g_frameCounter.load());  // 0.5.156
             {
                 static std::uint64_t firstInGame = 0;  // 0.2.38: automatic G1 glass survey ~10 s into the first scene
                 if (!firstInGame && rt::GetTlasAddress() != 0) firstInGame = g_frameCounter.load();
                 static bool autoDone = false;
                 if (firstInGame && !autoDone && g_frameCounter.load() >= firstInGame + 600) {
                     autoDone = true;
-                    ArmGlassSurvey("first scene");
+                    if (g_verboseLog) ArmGlassSurvey("first scene");
                 }
             }
             // 0.1.33: a watchdog thread checks for a dead GPU device every 200 ms. The render thread stops
@@ -2376,7 +2607,10 @@ namespace
             static bool toggleWasDown = false;  // live RT sun shadow on/off for same-view comparisons
             const bool toggleDown = g_sunToggleKey && (GetAsyncKeyState(g_sunToggleKey) & 0x8000) != 0;
             if (toggleDown && !toggleWasDown) {
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.59: Ctrl+Numpad 3 cycles RT shadows -> hit-distance -> alignment views
+                if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.177: Alt+Numpad 3 = where sun shadow rays start
+                    const bool depth = rt::ToggleDepthOrigin();
+                    Announce("RT sun shadows", depth ? "rays start at the drawn surface (depth)" : "rays start on the RT copy of the surface");
+                } else if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.59: Ctrl+Numpad 3 cycles RT shadows -> hit-distance -> alignment views
                     const int cur = rt::CurrentSunMode();
                     const int next = cur == 4 ? 5 : cur == 5 ? 2 : 4;
                     rt::SetSunShadowsLive(next);
@@ -2431,7 +2665,10 @@ namespace
             masterWasDown = masterDown;
             static bool probeWasDown = false;  // debug probe: what do rays through the screen centre hit?
             const bool probeDown = g_probeKey && (GetAsyncKeyState(g_probeKey) & 0x8000) != 0;
-            if (probeDown && !probeWasDown && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {  // 0.5.28: Ctrl+Numpad . = baseline
+            if (probeDown && !probeWasDown && (GetAsyncKeyState(VK_MENU) & 0x8000)) {  // 0.5.185: Alt+Numpad . = mark
+                rt::MarkCharacterEvents();
+                Announce("Mark", "the last 8 seconds of character shadow events are in the log");
+            } else if (probeDown && !probeWasDown && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {  // 0.5.28: Ctrl+Numpad . = baseline
                 g_baselineOff = true;
                 ApplyBaselineOff("Ctrl+Numpad .");
                 Announce("Baseline", "every RT effect off, game look (turn effects on one at a time with their keys)");
@@ -2439,9 +2676,11 @@ namespace
                 rt::RequestProbe();
                 rt::RequestSkinDump();           // 0.5.52
                 rt::RequestGlassDump();         // 0.2.62: what the thin-glass pass hits at the screen centre
-                g_indirectSurveyRequest = true;  // 0.2.22: also re-run the R1 GatherIndirect survey
-                ArmGlassSurvey("F8");            // 0.2.38: and the G1 glass survey
-                ArmCubeSurvey();                 // 0.5.129: every pass binding a cubemap
+                if (g_verboseLog) {                  // 0.5.156: the binding surveys only with [Debug] bVerboseLog=1
+                    g_indirectSurveyRequest = true;  // 0.2.22: also re-run the R1 GatherIndirect survey
+                    ArmGlassSurvey("probe");         // 0.2.38: and the G1 glass survey
+                    ArmCubeSurvey();                 // 0.5.129: every pass binding a cubemap
+                }
                 Announce("Probe", "captured, see the log");
             }
             probeWasDown = probeDown;
@@ -2542,10 +2781,14 @@ namespace
             static bool giWasDown = false;  // 0.3.0: RT GI on -> debug -> off
             const bool giDown = g_giKey && (GetAsyncKeyState(g_giKey) & 0x8000) != 0;
             if (giDown && !giWasDown) {
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.7: Ctrl+Numpad 1 = RR raw mode
-                    const bool on = rt::ToggleRrRaw();
-                    Announce("Ray Reconstruction input", on ? (rt::RayReconstructionRunning() ? "raw (RR denoises)" : "raw (waiting for RR: DLSS on?)")
-                                                            : "our filters + RR");
+                if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.184: Alt+Numpad 1 = stable detail level for rigid objects
+                    Announce("RT scene detail", rt::ToggleRigidLod1() ? "stable (detail level 1 for everything: no shadow pops)"
+                                                                          : "the game's current detail level (may pop)");
+                } else if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.7: Ctrl+Numpad 1 = RR raw mode
+                    const int m = rt::CycleRrRaw();  // 0.5.149: three modes
+                    const char* const wait = rt::RayReconstructionRunning() ? "" : " (waiting for RR: DLSS on?)";
+                    Announce("Ray Reconstruction input", std::format("{}{}", m == 1 ? "raw (RR denoises everything)" :
+                        m == 2 ? "mixed (polished reflections raw, the rest filtered)" : "our filters + RR", m ? wait : ""));
                 } else {
                     Announce("Global illumination", rt::GiModeName(rt::CycleGi()));
                 }
@@ -2561,7 +2804,11 @@ namespace
                     Announce("Off-screen reflection colour", rt::ToggleReflShadeCache() ? "matched to the game's on-screen colour"
                                                                                           : "our shading only (the 0.5.74 look)");
                 else
-                    Announce("Game lamps in reflections/GI", rt::ToggleLocalLights() ? "on" : "off (sun + ambient only)");
+                {
+                    const float s = rt::CycleLocalLights();  // 0.5.192: steps instead of on/off
+                    Announce("Game lamps in reflections/GI", s > 0.0f ? std::format("{:.0f}% (fReflectionLocalLightScale={:.2g})", s * 100.0f, s)
+                                                                      : std::string("off (sun + ambient only)"));
+                }
             }
             lightWasDown = lightDown;
             static bool thinWasDown = false;  // 0.2.51 (G3): thin-glass RT reflections on/off
@@ -2624,6 +2871,13 @@ namespace
                 rt::LookupGpuTable(t_state.computeTables[kMaskTableParam], 0, data) && data.cbv && data.sizeBytes >= 96) {
                 t_contactDataVa = data.gpuva;
                 t_contactList = t_state.list;
+                g_contactDataVa = data.gpuva;  // 0.5.160
+                g_contactDataFrame = g_frameCounter.load();
+                const std::uint64_t cf = g_frameCounter.load();  // 0.5.161 diagnostic
+                if (g_contactRunsFrame.exchange(cf) != cf) g_contactRunsThisFrame = 0;
+                const std::uint32_t runs = g_contactRunsThisFrame.fetch_add(1) + 1;
+                std::uint32_t prevMax = g_contactRunsMax.load();
+                while (runs > prevMax && !g_contactRunsMax.compare_exchange_weak(prevMax, runs)) {}
             }
             return result;
         }
@@ -2651,6 +2905,7 @@ namespace
                 if (!sceneVa && rt::LookupGpuTable(sceneTable, 34, sceneCb) && sceneCb.cbv && sceneCb.sizeBytes >= 53008) {
                     sceneVa = sceneCb.gpuva;
                 }
+                sceneVa = BuildCamera(sceneVa, frame);  // 0.5.159
                 g_buildState = 1;  // 0.5.9
                 g_buildList = t_state.list;
                 g_buildFrame = frame;
@@ -2679,7 +2934,9 @@ namespace
                     if (rt::LookupGpuTable(sceneTable, 34, perScene) && perScene.cbv && perScene.sizeBytes >= 53008) {
                         in.probePerScene = perScene.gpuva;  // 0.2.61: lets F8 work where the shadow pass has no PerScene
                     }
-                    in.contactData = (t_contactList == t_state.list) ? t_contactDataVa : 0;
+                    in.contactData = ContactDataFor(t_state.list, frame);  // 0.5.160
+                    if (g_verboseLog && in.contactData && in.perScene)  // 0.5.174: verbose log only
+                        CheckSunDirection(in.contactData, in.perScene, !(t_contactList == t_state.list && t_contactDataVa), frame);  // 0.5.161
                     in.tlas = rt::GetTlasAddress();
                     in.width = t_state.lastDispatchX * kBlurThreadsPerGroup;
                     in.height = t_state.lastDispatchY * kBlurThreadsPerGroup;
@@ -2713,8 +2970,21 @@ namespace
                 rt::timer::EndFrame(t_state.list,
                     static_cast<double>(cpuEnd.QuadPart - cpuStart.QuadPart) * 1000.0 / static_cast<double>(qpf.QuadPart));
                 t_injecting = false;
+                if (std::strncmp(sun, "applied", 7) == 0) {  // 0.5.160
+                    g_sunAppliedFrame = frame;
+                } else if (rt::CurrentSunMode() != 0 && std::strncmp(sun, "paused", 6) != 0) {
+                    g_sunSkipped.fetch_add(1);
+                    g_sunSkipReason = sun;
+                }
                 if (g_sunLogged.fetch_add(1) < 4 || frame % 1800 == 0) {
                     REX::INFO("Starfield RT: sun shadows (frame {}): {}", frame, sun);
+                }
+                if (frame % 600 == 0) {  // 0.5.160: skipped frames between the samples above
+                    if (const std::uint32_t n = g_sunSkipped.exchange(0)) {
+                        const char* why = g_sunSkipReason.load();
+                        REX::INFO("Starfield RT: sun shadows skipped on {} of the last 600 frames (last reason: {}); the game's own "
+                                  "shadows stand in when that happens", n, why ? why : "?");
+                    }
                 }
             }
             if (g_maskTestLogged.fetch_add(1) < 6) {
@@ -2778,19 +3048,53 @@ namespace
     }
 }
 
+namespace
+{
+    // 0.5.157: every game start overwrites "Starfield RT.log", so the previous run's log is moved to
+    // Logs\Starfield RT Logs\Starfield RT <end time>.log first. The newest 30 are kept. Runs before the logger opens.
+    void ArchivePreviousLog()
+    {
+        std::error_code ec;
+        const auto dir = SFSE::log::log_directory();
+        if (!dir) return;
+        const auto log = *dir / L"Starfield RT.log";
+        if (!std::filesystem::exists(log, ec) || std::filesystem::file_size(log, ec) == 0) return;
+        const auto archive = *dir / L"Starfield RT Logs";
+        std::filesystem::create_directories(archive, ec);
+        HANDLE h = CreateFileW(log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        FILETIME ft{};
+        SYSTEMTIME st{};
+        if (h == INVALID_HANDLE_VALUE) return;
+        const bool got = GetFileTime(h, nullptr, nullptr, &ft) != 0;
+        CloseHandle(h);
+        FILETIME local{};
+        if (!got || !FileTimeToLocalFileTime(&ft, &local) || !FileTimeToSystemTime(&local, &st)) GetLocalTime(&st);
+        const auto name = std::format(L"Starfield RT {:04}-{:02}-{:02} {:02}.{:02}.{:02}.log", st.wYear, st.wMonth, st.wDay, st.wHour,
+            st.wMinute, st.wSecond);
+        std::filesystem::rename(log, archive / name, ec);
+        if (ec) return;
+        std::vector<std::filesystem::path> logs;
+        for (const auto& e : std::filesystem::directory_iterator(archive, ec))
+            if (e.is_regular_file() && e.path().extension() == L".log") logs.push_back(e.path());
+        std::sort(logs.begin(), logs.end());  // the names sort by time
+        for (std::size_t i = 0; i + 30 < logs.size(); ++i) std::filesystem::remove(logs[i], ec);
+    }
+}
+
 SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
 {
     if (!sfse || sfse->RuntimeVersion() != kSupportedRuntime) {
         return false;
     }
+    ArchivePreviousLog();  // 0.5.157
     SFSE::Init(sfse);
-    REX::INFO("Starfield RT: Phase 0 pass survey loading");
+    REX::INFO("Starfield RT: loading");
     LoadSettingsAndTools();  // must run before the game creates its D3D12 device
     rt::InstallDeviceCreationHook();  // likewise: catches every descriptor the engine writes from startup
     // 0.4.11: Streamline hooks; 0.5.0: + DLSS Ray Reconstruction ([RT] bDLSSRayReconstruction)
     rt::InstallStreamlineLogging(GetPrivateProfileIntW(L"RT", L"bDLSSRayReconstruction", 0,
         (PluginDirectory() / L"StarfieldRT.ini").wstring().c_str()) != 0);
-    rt::SetRrRaw(GetPrivateProfileIntW(L"RT", L"bRRRawMode", 0, (PluginDirectory() / L"StarfieldRT.ini").wstring().c_str()) != 0);  // 0.5.7
+    rt::SetRrRaw(static_cast<int>(GetPrivateProfileIntW(L"RT", L"bRRRawMode", 2, (PluginDirectory() / L"StarfieldRT.ini").wstring().c_str())));  // 0.5.7; 0.5.149: 0/1/2
     rt::SetColorBeforeTransparency(GetPrivateProfileIntW(L"RT", L"bRRColorBeforeTransparency", 0,
         (PluginDirectory() / L"StarfieldRT.ini").wstring().c_str()) != 0);  // 0.5.23
     InstallPassHooks();
@@ -2801,4 +3105,9 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
         });
     }
     return true;
+}
+
+namespace rt
+{
+    bool VerboseLog() { return g_verboseLog; }  // 0.5.174
 }

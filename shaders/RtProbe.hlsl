@@ -44,11 +44,12 @@ cbuffer Params : register(b2)
     uint  MaterialCount;
     uint  VegMaterialCount;
     uint  AlphaParamsCount;  // 0.1.26
-    uint  Pad;
+    uint  ProbeFlags;  // 0.5.184: bit 0 = rigid objects use LOD entry 1 (was padding)
 };
 
 static const uint SampleBytes = 1536;  // 0.1.28: 1440..1503 holds the UV fetch debug
 
+#define RT_RIGID_LOD1 (ProbeFlags & 1u)  // 0.5.184
 #include "AlphaTest.hlsli"
 
 // 0.1.21: the contact-shadow light vector (Data row 5) is in CAMERA space (x right, y up, z forward)
@@ -69,7 +70,7 @@ void DumpInstance(uint instance, uint base, out uint mesh)  // base includes the
         Out.Store(base + i, Instances.Load(instance * 96 + i));
     for (uint j = 0; j < 80; j += 4)
         Out.Store(base + 96 + j, Lods.Load(instance * 80 + j));
-    mesh = Lods.Load(instance * 80 + 4);
+    mesh = RecordMesh(instance);
     for (uint k = 0; k < 52; k += 4)
         Out.Store(base + 176 + k, Meshes.Load(mesh * 52 + k));
 }
@@ -168,7 +169,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             // 0.1.28: raw fetch values behind the first candidate's UV.
             const uint prim = sq.CandidatePrimitiveIndex();
-            const uint meshIdx = Lods.Load(inst * 80 + 4);
+            const uint meshIdx = RecordMesh(inst);
             const uint mb = meshIdx * 52;
             const uint first = Meshes.Load(mb + 36);
             const uint uvh = Meshes.Load(mb + 4);
@@ -224,6 +225,17 @@ void main(uint3 tid : SV_DispatchThreadID)
     Out.Store(o + 40, sHit ? sq.CommittedInstanceID() : 0xFFFFFFFFu);
     Out.Store(o + 44, sHit ? sq.CommittedPrimitiveIndex() : 0xFFFFFFFFu);
     Out.Store(o + 316, (sHit && sq.CommittedTriangleFrontFace()) ? 1u : 0u);
+    // 0.5.141: what the same sun ray meets among objects masked out as "not drawn" (phantom detector) or glowing cards
+    // (mask 0x10), so a probe shows when the detector removed a real shadow. 1504 hit, 1508 instance, 1512 t.
+    {
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> mq;
+        mq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x10, sun);
+        mq.Proceed();
+        const bool mHit = mq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && depth > 0.0f;
+        Out.Store(o + 1504, mHit ? 1u : 0u);
+        Out.Store(o + 1508, mHit ? mq.CommittedInstanceID() : 0xFFFFFFFFu);
+        Out.Store(o + 1512, asuint(mHit ? mq.CommittedRayT() : -1.0f));
+    }
     if (sample == 0)
     {
         Out.Store3(o + 292, asuint(toSun));                            // 0.1.20: sun direction used

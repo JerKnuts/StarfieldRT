@@ -557,6 +557,7 @@ namespace rt
         constexpr std::uint32_t kTableMaterials = 11; // t9 space2, CommonMaterialEntry 288 B (0.1.23)
         constexpr std::uint32_t kTableVegMaterials = 13; // t11 space2, vegetation material entry 368 B (0.1.23)
         constexpr std::uint32_t kRing = 3;            // BLAS-address upload buffers in flight
+        std::atomic<std::uint32_t> g_watchRecord{ 0 };  // 0.5.172: record + 1 watched by BuildInstances (0 = none)
 
         struct Tlas
         {
@@ -575,6 +576,9 @@ namespace rt
             std::uint32_t               lastInstances = 0;
             // 0.2.2: compaction. The active count is read back kRing frames later and sizes NumDescs.
             ComPtr<ID3D12Resource>      counter;                 // 4-byte UAV
+            ComPtr<ID3D12Resource>      lodPrev;                 // 0.5.183: per-record last LOD entry 0 / 1 (4 MB)
+            std::uint64_t               lodSwaps[48]{};          // 0.5.183: summed over 600 frames
+            std::uint32_t               lodSwapFrames = 0;
             ComPtr<ID3D12Resource>      counterReadback[kRing];
             const std::uint32_t*        counterMapped[kRing]{};
             std::uint32_t               activeCount = 0;         // last read-back active instance count
@@ -763,6 +767,24 @@ namespace rt
             return true;
         }
 
+        // 0.5.185: character events (slot gained / handed over / dropped, mesh changes, bad meshes, characters over the slot
+        // limit), kept in memory for 20 s. Alt+Numpad . (mark) writes the last 8 s to the log; a summary is logged every
+        // 600 frames. Character shadow glitches are too quick to probe.
+        struct CharEvent { std::chrono::steady_clock::time_point at; std::uint64_t frame; std::string text; };
+        std::mutex             g_charLock;
+        std::deque<CharEvent>  g_charEvents;
+        std::atomic<bool>      g_charMarkRequested{ false };
+        struct { std::uint32_t gains = 0, handovers = 0, drops = 0, meshChanges = 0, badMesh = 0, allocFails = 0, overCapFrames = 0, maxCands = 0, maxActive = 0; } g_charStats;
+        std::uint32_t          g_charLastOver = 0;
+        void NoteChar(std::uint64_t frame, std::string text)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            std::lock_guard lock(g_charLock);
+            g_charEvents.push_back({ now, frame, std::move(text) });
+            while (!g_charEvents.empty() && (now - g_charEvents.front().at > std::chrono::seconds(20) || g_charEvents.size() > 2000))
+                g_charEvents.pop_front();
+        }
+
         // Before the instance pass: pick slots from the read-back candidates, skin them and build their BLASes, and
         // fill this frame's slot table. Records compute work (the caller resets the root signature afterwards).
         void UpdateSkinned(ID3D12Device5* device5, ID3D12GraphicsCommandList4* list4, D3D12_GPU_DESCRIPTOR_HANDLE table,
@@ -865,24 +887,62 @@ namespace rt
             };
 
             // Keep slots whose instance is still a candidate; give free (or stale) slots to the nearest new ones.
+            g_charStats.maxCands = (std::max)(g_charStats.maxCands, static_cast<std::uint32_t>(cands.size()));
+            std::uint32_t over = 0;
+            float overNearest = 0.0f;
             for (const auto& c : cands) {
                 SkinSlot* hit = nullptr;
+                std::uint32_t prevInst = ~0u;  // 0.5.185
+                bool fresh = false;
                 for (std::uint32_t i = 0; i < slotCount; ++i) {
                     if (g_skin.slots[i].instance == c.instance) { hit = &g_skin.slots[i]; break; }
                 }
                 if (!hit) {
                     for (std::uint32_t i = 0; i < slotCount; ++i) {
                         auto& s = g_skin.slots[i];
-                        if (s.instance == ~0u || s.lastSeen + kSkinStaleFrames < frame) { hit = &s; hit->instance = ~0u; break; }
+                        if (s.instance == ~0u || s.lastSeen + kSkinStaleFrames < frame) { prevInst = s.instance; fresh = true; hit = &s; hit->instance = ~0u; break; }
                     }
                 }
-                if (!hit) break;  // all slots busy with nearer instances
-                if (!geometry(c.mesh, *hit)) { hit->instance = ~0u; continue; }
+                if (!hit) {  // all slots busy with nearer instances
+                    over = static_cast<std::uint32_t>(cands.size() - static_cast<std::size_t>(&c - cands.data()));
+                    overNearest = c.dist;
+                    break;
+                }
+                const std::uint32_t oldMesh = hit->mesh;
+                const std::uint32_t slotIdx = static_cast<std::uint32_t>(hit - g_skin.slots);
+                if (!geometry(c.mesh, *hit)) {
+                    ++g_charStats.badMesh;
+                    NoteChar(frame, std::format("instance {} (mesh {}, {:.1f} m): unusable mesh record, no shadow copy{}", c.instance, c.mesh, c.dist,
+                        fresh ? "" : std::format(" (slot {} lost it)", slotIdx)));
+                    hit->instance = ~0u;
+                    continue;
+                }
+                if (fresh) {
+                    if (prevInst != ~0u) {
+                        ++g_charStats.handovers;
+                        NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) takes over from instance {} (not near for {} frames)",
+                            slotIdx, c.instance, hit->mesh, hit->vcount, c.dist, prevInst, kSkinStaleFrames));
+                    } else {
+                        ++g_charStats.gains;
+                        NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) gets a shadow copy", slotIdx, c.instance,
+                            hit->mesh, hit->vcount, c.dist));
+                    }
+                } else if (oldMesh != hit->mesh) {
+                    ++g_charStats.meshChanges;
+                    NoteChar(frame, std::format("slot {}: instance {} mesh {} -> {} ({} verts, {:.1f} m)", slotIdx, c.instance, oldMesh, hit->mesh,
+                        hit->vcount, c.dist));
+                }
                 hit->instance = c.instance;
                 hit->lastSeen = frame;
             }
             const D3D12_RANGE noWrite{ 0, 0 };
             meshes.resource->Unmap(0, &noWrite);
+            if (over) ++g_charStats.overCapFrames;
+            if (over != g_charLastOver) {  // 0.5.185: only when the number changes
+                NoteChar(frame, over ? std::format("{} character(s) beyond the {} slots get no shadow copy (nearest {:.1f} m)", over, slotCount, overNearest)
+                                     : std::string("every nearby character has a shadow copy again"));
+                g_charLastOver = over;
+            }
 
             // Size buffers for the active slots.
             std::uint64_t scratchTotal = 0;
@@ -890,7 +950,12 @@ namespace rt
             for (std::uint32_t i = 0; i < slotCount; ++i) {
                 auto& s = g_skin.slots[i];
                 if (s.instance == ~0u) continue;
-                if (s.lastSeen + kSkinStaleFrames < frame) { s.instance = ~0u; continue; }
+                if (s.lastSeen + kSkinStaleFrames < frame) {
+                    ++g_charStats.drops;
+                    NoteChar(frame, std::format("slot {}: drops instance {} (mesh {}): not near for {} frames", i, s.instance, s.mesh, kSkinStaleFrames));
+                    s.instance = ~0u;
+                    continue;
+                }
                 const std::uint64_t vbNeed = std::uint64_t(s.vcount) * 12;
                 if (vbNeed > s.vbBytes) {
                     if (s.vb) g_graveyard.emplace_back(frame, std::move(s.vb));
@@ -925,7 +990,11 @@ namespace rt
                     s.blas = CreateGpuBuffer(device5, sz, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
                     s.blasBytes = s.blas ? sz : 0;
                 }
-                if (!s.vb || !s.ib || !s.blas) continue;
+                if (!s.vb || !s.ib || !s.blas) {
+                    ++g_charStats.allocFails;
+                    NoteChar(frame, std::format("slot {}: instance {}: buffer allocation failed ({} verts), no shadow copy this frame", i, s.instance, s.vcount));
+                    continue;
+                }
                 s.scratchBytes = (info.ScratchDataSizeInBytes + 255) & ~255ull;
                 s.scratchOffset = scratchTotal;
                 scratchTotal += s.scratchBytes;
@@ -936,6 +1005,33 @@ namespace rt
                 const std::uint64_t sz = (std::max<std::uint64_t>)((scratchTotal + (1ull << 20) - 1) & ~((1ull << 20) - 1), 4ull << 20);
                 g_skin.scratch = CreateGpuBuffer(device5, sz, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 g_skin.scratchBytes = g_skin.scratch ? sz : 0;
+            }
+            g_charStats.maxActive = (std::max)(g_charStats.maxActive, static_cast<std::uint32_t>(active.size()));
+            if (frame % 600 == 0) {  // 0.5.185
+                const auto& st = g_charStats;
+                if (st.gains || st.handovers || st.drops || st.meshChanges || st.badMesh || st.allocFails || st.overCapFrames)
+                    REX::INFO("Starfield RT: [chars] last 600 frames: {} new shadow copies, {} handed to another character, {} dropped, {} mesh changes, "
+                              "{} unusable meshes, {} allocation failures, {} frame(s) with characters over the {} slots; up to {} nearby, {} copies",
+                        st.gains, st.handovers, st.drops, st.meshChanges, st.badMesh, st.allocFails, st.overCapFrames, slotCount, st.maxCands, st.maxActive);
+                g_charStats = {};
+            }
+            if (g_charMarkRequested.exchange(false)) {  // 0.5.185: Alt+Numpad . (mark)
+                const auto now = std::chrono::steady_clock::now();
+                std::lock_guard lock(g_charLock);
+                std::uint32_t n = 0;
+                for (const auto& e : g_charEvents) if (now - e.at <= std::chrono::seconds(8)) ++n;
+                REX::INFO("Starfield RT: [mark] character events in the last 8 s: {} (frame {}, {} nearby, {} shadow copies)", n, frame, cands.size(), active.size());
+                for (const auto& e : g_charEvents) {
+                    if (now - e.at > std::chrono::seconds(8)) continue;
+                    REX::INFO("Starfield RT: [mark]   {:.1f} s ago (frame {}): {}",
+                        std::chrono::duration<float>(now - e.at).count(), e.frame, e.text);
+                }
+                for (const auto* s : active) {
+                    float d = -1.0f;
+                    for (const auto& c : cands) if (c.instance == s->instance) { d = c.dist; break; }
+                    REX::INFO("Starfield RT: [mark]   now: slot {} instance {} mesh {} ({} verts) {}", static_cast<std::uint32_t>(s - g_skin.slots),
+                        s->instance, s->mesh, s->vcount, d >= 0.0f ? std::format("{:.1f} m", d) : std::string("(not a candidate this frame)"));
+                }
             }
             if (active.empty() || !g_skin.scratch) {
                 writeTable();
@@ -1042,7 +1138,7 @@ namespace rt
 
         bool CreateInstancePipeline(ID3D12Device* device)
         {
-            D3D12_ROOT_PARAMETER p[14]{};
+            D3D12_ROOT_PARAMETER p[15]{};
             p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
             p[0].Constants = { 0, 0, 16 };  // 0.5.100: + MinAngle; 0.5.126: + UseSolidBits; 0.5.134: + UsePhantomBits
             for (UINT i = 0; i < 4; ++i) {
@@ -1067,8 +1163,10 @@ namespace rt
             p[12].Descriptor = { 3, 0 };
             p[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;  // u4 phantom bits (0.5.134)
             p[13].Descriptor = { 4, 0 };
+            p[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;  // u5 last LOD entries per record (0.5.183)
+            p[14].Descriptor = { 5, 0 };
             for (auto& q : p) q.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-            const D3D12_ROOT_SIGNATURE_DESC desc{ 14, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+            const D3D12_ROOT_SIGNATURE_DESC desc{ 15, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
                 FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_tlas.rootSig)))) {
@@ -1087,7 +1185,7 @@ namespace rt
             D3D12_HEAP_PROPERTIES rb{ D3D12_HEAP_TYPE_READBACK };
             D3D12_RESOURCE_DESC rd{};
             rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            rd.Width = 256;
+            rd.Width = 512;  // 0.5.183: + detail-swap counts at 256
             rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
             rd.SampleDesc.Count = 1;
             rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -1211,11 +1309,82 @@ namespace rt
                 for (int b = 0; b < 11; ++b) g_tlas.breakdown[b] = g_tlas.counterMapped[slot][5 + b];  // 0.5.101
                 g_tlas.dupMesh = g_tlas.counterMapped[slot][16];   // 0.5.102
                 g_tlas.dupPlace = g_tlas.counterMapped[slot][17];
+                // 0.5.171 diagnostic (RT03): per-frame scene counts once RT is live, whenever they change (300 lines at
+                // most), tagged with the frame they were counted in, to line up with the [mask] samples.
+                // 0.5.172: the watched record (the probe's last sun blocker), logged on every change, 400 lines at most.
+                if (g_watchRecord.load()) {
+                    static std::uint32_t watchLogs = 0;
+                    static std::uint32_t lastWatch[16]{};
+                    std::uint32_t w[16];
+                    std::memcpy(w, g_tlas.counterMapped[slot] + 32, sizeof(w));
+                    const std::uint32_t wSlot = w[13];
+                    w[13] = 0;  // 0.5.175: the slot changes every frame (GPU packing order); not a change worth a line
+                    if (watchLogs < 400 && std::memcmp(w, lastWatch, sizeof(lastWatch)) != 0) {
+                        ++watchLogs;
+                        std::memcpy(lastWatch, w, sizeof(lastWatch));
+                        w[13] = wSlot;
+                        float k = 0, tx = 0, ty = 0, tz = 0, sc = 0;
+                        std::memcpy(&k, &w[6], 4);
+                        std::memcpy(&tx, &w[8], 4);
+                        std::memcpy(&ty, &w[9], 4);
+                        std::memcpy(&tz, &w[10], 4);
+                        std::memcpy(&sc, &w[11], 4);
+                        REX::INFO("Starfield RT: [watch] frame {}: record {} {}: {}, mesh {}, hit group {}, BLAS {:#x}, size {:.1f}, flags {:#x}, "
+                                  "at ({:.1f}, {:.1f}, {:.1f}) scale {:.3f}; {}",
+                            frame - kRing, g_watchRecord.load() - 1, w[0] ? "seen" : "NOT SEEN", w[1] ? "accepted" : "REJECTED", w[2], w[3],
+                            (std::uint64_t(w[5]) << 32) | w[4], k, w[7], tx, ty, tz, sc,
+                            w[15] ? std::format("in the scene, mask {:#x}, slot {}", w[12], w[13]) : std::string("not written to the scene"));
+                    }
+                }
+                // 0.5.183: detail-swap census, summed over 600 frames once RT is live; one line per 600 frames, families with
+                // any swaps only.
+                if (RtFadeIn() >= 1.0f) {
+                    const std::uint32_t* sw = g_tlas.counterMapped[slot] + 64;
+                    for (int z = 0; z < 48; ++z) g_tlas.lodSwaps[z] += sw[z];
+                    if (++g_tlas.lodSwapFrames >= 600) {
+                        std::string line;
+                        for (int f = 0; f < 16; ++f) {
+                            const auto d = g_tlas.lodSwaps[f], u = g_tlas.lodSwaps[16 + f], r = g_tlas.lodSwaps[32 + f];
+                            if (d | u | r) line += std::format(" | family {}: {} down, {} up, {} reloaded", f, d, u, r);
+                        }
+                        REX::INFO("Starfield RT: [lodswap] last 600 frames, objects within 150 m{}", line.empty() ? std::string(": none") : line);
+                        std::memset(g_tlas.lodSwaps, 0, sizeof(g_tlas.lodSwaps));
+                        g_tlas.lodSwapFrames = 0;
+                    }
+                }
+                static std::uint32_t logged = 0, lastActive = 0, lastNear = 0, lastSmall = 0;
+                const std::uint32_t nearCount = g_tlas.breakdown[0];
+                if (logged < 300 && VerboseLog() && RtFadeIn() >= 1.0f &&
+                    (g_tlas.activeCount != lastActive || nearCount != lastNear || g_tlas.sizeCulled != lastSmall)) {
+                    ++logged;
+                    REX::INFO("Starfield RT: [scene] frame {}: {} instances ({} within 50 m, {} at 50-200 m), {} left out as too small, {} glass",
+                        frame - kRing, g_tlas.activeCount, nearCount, g_tlas.breakdown[1], g_tlas.sizeCulled, g_tlas.glassCount);
+                    lastActive = g_tlas.activeCount;
+                    lastNear = nearCount;
+                    lastSmall = g_tlas.sizeCulled;
+                }
             }
             std::uint32_t limit = (std::min)(instances, 65536u);
             if (g_tlas.countFrames >= kRing) {
                 const std::uint64_t want = std::uint64_t(g_tlas.activeCount) + g_tlas.activeCount / 4 + 4096;
                 limit = static_cast<std::uint32_t>((std::min<std::uint64_t>)(instances, (want + 1023) & ~1023ull));
+            }
+            if (!g_tlas.lodPrev) {  // 0.5.183: detail-swap census, 8 B per record for the first 2^19 records
+                D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+                D3D12_RESOURCE_DESC bd{};
+                bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                bd.Width = (std::uint64_t(1) << 19) * 8;
+                bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+                bd.SampleDesc.Count = 1;
+                bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+                if (FAILED(device5->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                        IID_PPV_ARGS(&g_tlas.lodPrev)))) {
+                    g_tlas.lodPrev.Reset();
+                    REX::WARN("Starfield RT: detail-swap census buffer (4 MB) could not be created");
+                    return false;
+                }
+                g_tlas.lodPrev->SetName(L"StarfieldRT detail-swap census");
             }
             if (!EnsureAddressRing(device5, meshCount, frame) || !EnsureTlasBuffers(device5, limit, frame)) {
                 return false;
@@ -1249,7 +1418,7 @@ namespace rt
             g_tlas.limit = limit;
             const float cull = perScene ? static_cast<float>((std::max)(g_settings.tlasCullDistance, 0)) : 0.0f;
             UINT consts[16]{ instances, records, static_cast<UINT>(lods.sizeBytes / 20), meshCount, 0, materialCount,
-                (g_settings.alphaTest ? 1u : 0u) | (g_settings.glassSeparate ? 2u : 0u), vegCount, 0u, limit, 0u, 0u,
+                (g_settings.alphaTest ? 1u : 0u) | (g_settings.glassSeparate ? 2u : 0u) | (RigidLod1() ? 4u : 0u), vegCount, 0u, limit, 0u, 0u,
                 skinOn ? (std::min)(static_cast<UINT>((std::max)(g_settings.skinSlots, 0)), static_cast<UINT>(kSkinSlotsMax)) : 0u };
             std::memcpy(&consts[10], &cull, 4);
             const float skinRadius = skinOn ? g_settings.skinRadius : 0.0f;
@@ -1272,9 +1441,9 @@ namespace rt
                 std::memcpy(&consts[10], &cullP, 4);
             }
             const D3D12_GPU_VIRTUAL_ADDRESS solidBits = GlassSolidBits();  // 0.5.126
-            consts[14] = solidBits ? 1u : 0u;
+            consts[14] = (solidBits ? 1u : 0u) | (g_watchRecord.load() << 1);  // 0.5.172: watched record + 1 in bits 1+
             const D3D12_GPU_VIRTUAL_ADDRESS phantomBits = PhantomBits();  // 0.5.134
-            consts[15] = phantomBits ? 1u : 0u;
+            consts[15] = phantomBits ? PhantomMode() : 0u;  // 0.5.153: 1 all, 2 family 12 only
             list4->SetComputeRoot32BitConstants(0, 16, consts, 0);
             list4->SetComputeRootUnorderedAccessView(13, phantomBits ? phantomBits : g_tlas.counter->GetGPUVirtualAddress());  // never read when 0
             list4->SetComputeRootUnorderedAccessView(12, solidBits ? solidBits : g_tlas.counter->GetGPUVirtualAddress());  // never read when 0
@@ -1287,6 +1456,7 @@ namespace rt
             list4->SetComputeRootShaderResourceView(6, haveMaterials ? materials.gpuva : lods.gpuva);  // never read when count is 0
             list4->SetComputeRootShaderResourceView(7, haveVeg ? veg.gpuva : lods.gpuva);
             list4->SetComputeRootUnorderedAccessView(8, g_tlas.counter->GetGPUVirtualAddress());
+            list4->SetComputeRootUnorderedAccessView(14, g_tlas.lodPrev->GetGPUVirtualAddress());  // 0.5.183
             // 0.2.32: skinned slots and candidates (stand-ins when skinning is unavailable: never read with 0 slots / radius 0).
             list4->SetComputeRootShaderResourceView(10, g_skin.ready ? g_skin.table[frame % kRing]->GetGPUVirtualAddress() : lods.gpuva);
             list4->SetComputeRootUnorderedAccessView(11, g_skin.ready ? g_skin.cands->GetGPUVirtualAddress() : g_tlas.counter->GetGPUVirtualAddress());
@@ -1315,6 +1485,8 @@ namespace rt
             list4->ResourceBarrier(1, &ctr);
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 0, g_tlas.counter.Get(), 0, 64);  // 0.2.44 glass, 0.2.67 player, 0.5.100 size-culled, 0.5.101 breakdown
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 64, g_tlas.counter.Get(), 4088, 8);  // 0.5.102 duplicates
+            list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 128, g_tlas.counter.Get(), 3200, 64);  // 0.5.172 watched record
+            list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 256, g_tlas.counter.Get(), 3264, 192);  // 0.5.183 detail swaps
             if (g_nearDumpFrame && frame >= g_nearDumpFrame + kRing + 3 && g_nearDumpReadback) {  // 0.5.66
                 g_nearDumpFrame = 0;
                 void* m = nullptr;
@@ -1391,6 +1563,14 @@ namespace rt
     }
 
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress() { return g_tlasAddress.load(); }
+    namespace { std::atomic<bool> g_rigidLod1{ true }; }  // 0.5.184
+    bool RigidLod1() { return g_rigidLod1.load(std::memory_order_relaxed); }
+    bool ToggleRigidLod1()
+    {
+        bool cur = g_rigidLod1.load();
+        while (!g_rigidLod1.compare_exchange_weak(cur, !cur)) {}
+        return !cur;
+    }
 
     bool AlphaTestOn() { return g_settings.alphaTest; }
 
@@ -1401,6 +1581,14 @@ namespace rt
 
     bool SceneLoading() { return g_sceneLoading.load(); }
     bool SceneSettling() { return g_sceneLoading.load() || g_lastFrame.load() < g_quietUntil.load(); }
+
+    void MarkCharacterEvents() { g_charMarkRequested = true; }  // 0.5.185
+
+    void WatchInstanceRecord(std::uint32_t record)  // 0.5.172
+    {
+        if (g_watchRecord.exchange(record + 1) != record + 1)
+            REX::INFO("Starfield RT: [watch] now watching instance record {} (the probe's sun blocker)", record);
+    }
 
     float RtFadeIn()
     {

@@ -21,8 +21,8 @@ namespace rt
         float fadeStart = 0.45f;      // roughness where RT starts fading back to the game's probe reflection (0.2.29: glossy rays)
         float fadeEnd = 0.7f;         // roughness past which only the probe reflection is left
         float blurPx = 10.0f;         // 0.2.29: glossy filter radius in pixels at roughness 1 (x sqrt(roughness))
-        float glossRoughScale = 0.65f; // 0.5.24: reflections only (replace-all): roughness x this (lower = sharper, glossier)
-        float glossStrength = 0.5f;    // 0.5.24: reflections only (replace-all): reflection weight x this
+        float glossRoughScale = 0.55f; // 0.5.142 (was 0.65); 0.5.24: reflections only (replace-all): roughness x this (lower = sharper, glossier)
+        float glossStrength = 1.3f;    // 0.5.142 (was 0.5, 1.0 from the ini); 0.5.24: reflections only (replace-all): reflection weight x this
         float probeAmbient = 2.5f;    // hit lighting: share of the game's probe radiance used as ambient (0.2.28: was 1.0)
         float minWeight = 0.045f;     // 0.2.28: no ray where the reflection weight is below this
         bool  replaceAll = true;      // 0.2.31: RT at every roughness; the game's cubemap reflection is never shown
@@ -44,17 +44,18 @@ namespace rt
         float thinGlassMinCoverage = 0.001f;  // 0.2.51: OIT optical depth b0 below this = no see-through surface; < 0 = no gate
         bool  localLights = true;       // 0.2.58: light reflection hits with the game's local lights
         bool  offscreenProbeFloor = true;  // 0.5.32: off-screen reflection hits never darker than the game's probe
-        float localLightScale = 1.0f;   // 0.2.58: their brightness
+        float localLightScale = 0.5f;   // 0.2.58: their brightness (0.5.194: 0.5)
         int   localShadowRays = 4;      // 0.2.58: shadow rays per hit (first lights that contribute)
         // 0.3.0: RT diffuse GI (replaces the game's indirect diffuse, GatherIndirect SV_Target0)
         int   giMode = 1;               // 0 off, 1 on, 2 debug: GI light alone on grey surfaces
-        float giStrength = 1.0f;        // output scale (1 = physical); 0.5.46: was 2 (light surfaces came out white)
+        float giStrength = 0.85f;       // 0.5.142 (was 1.0); output scale (1 = physical); 0.5.46: was 2 (light surfaces came out white)
         float giBounce = 0.5f;          // share of the game's ambient lighting ray hits (multi-bounce stand-in)
         float giRayLength = 100.0f;     // world units
         float giHistory = 48.0f;        // frames accumulated (more = smoother, slower to react); 0.3.4: 32, 0.4.6: 48
         float giRadius = 6.0f;          // spatial filter radius in trace cells (0.4.6: was 4)
         int   giTraceScale = 2;         // 1 = a ray per pixel, 2 = one per 2x2 pixels
         int   giRays = 1;               // 0.4.8: rays per trace cell (Ultra: 2)
+        float screenGlowBoost = 2.0f;   // 0.5.144: GI light from self-lit surfaces (screens, signs) x this ([RT] fScreenGlowBoost)
         float giScreenLight = 1.0f;     // 0.3.3: light taken from last frame's image at GI hits (0 = off, 1 = physical)
         bool  reflTemporal = true;      // 0.3.4: temporal accumulation of RT reflections
         float emissiveScale = 1.0f;     // 0.3.6: material emission at ray hits (0 = off)
@@ -128,7 +129,7 @@ namespace rt
         ID3D12Resource* rt0, ID3D12Resource* rt1);
     int DirectLightsMode();
     // 0.5.7: RR raw mode (reflections and GI unfiltered while DLSS Ray Reconstruction runs). Toggle returns the new state.
-    void SetRrRaw(bool on);
+    void SetRrRaw(int mode);  // 0.5.149: 0 filters, 1 raw, 2 mixed
     // 0.5.13: Ctrl+Numpad 4: the untagged-window fallback of the thin-glass pass on/off. Returns the new state.
     bool ToggleThinGlassFallback();
     bool ToggleThinGlassScoreGate();  // 0.5.61: Alt+Numpad 4
@@ -137,7 +138,7 @@ namespace rt
     bool ToggleReflSourceView();      // 0.5.72: Alt+Numpad 0
     bool ToggleReflShadeCache();      // 0.5.75: Alt+Numpad 5
     float AdjustThinGlassStrength(float factor);  // 0.5.81: Alt+Numpad + / -; returns the new fThinGlassStrength
-    bool ToggleRrRaw();
+    int CycleRrRaw();
     // 0.5.0: DLSS Ray Reconstruction guide images at the DLSS input size, written on `list` (caller restores compute state
     // when it returns "applied"). GetRrGuides: diffuse albedo, specular albedo, normal+roughness, specular hit distance,
     // in PIXEL|NON_PIXEL_SHADER_RESOURCE state.
@@ -162,6 +163,7 @@ namespace rt
     ID3D12Resource* CaptureLocalLights(ID3D12Device* device, ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lightCb,
         D3D12_GPU_VIRTUAL_ADDRESS counts, D3D12_GPU_DESCRIPTOR_HANDLE table, bool& switchOff);
     bool ToggleLocalLights();
+    float CycleLocalLights();  // 0.5.192: Numpad 5, 100% -> 50% -> 25% -> off
     bool ToggleOffscreenProbeFloor();  // 0.5.32: Ctrl+Numpad 5
     // 0.2.62: F8: the next thin-glass pass logs what it hits at the screen centre (instance + material record).
     void RequestGlassDump();

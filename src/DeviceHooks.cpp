@@ -35,6 +35,7 @@ namespace rt
             kCreateShaderResourceView = 18,
             kCreateUnorderedAccessView = 19,
             kCreateRenderTargetView = 20,  // 0.2.22
+            kCreateDepthStencilView = 21,  // 0.5.162
             kCopyDescriptors = 23,
             kCopyDescriptorsSimple = 24,
             kCreateCommittedResource = 27,   // 0.2.13: upload-buffer registry
@@ -152,6 +153,8 @@ namespace rt
         struct RtvEntry { ID3D12Resource* res; DXGI_FORMAT format; };
         std::mutex                         g_rtvLock;
         std::unordered_map<SIZE_T, RtvEntry> g_rtvs;
+        std::mutex                         g_dsvLock;  // 0.5.162: DSV handle -> texture and slice
+        std::unordered_map<SIZE_T, DsvInfo> g_dsvs;
         std::atomic<bool>                  g_ready{ false };
         std::array<void*, kDeviceSlots>    g_orig{};
         void*                              g_origCreateDevice = nullptr;
@@ -519,6 +522,25 @@ namespace rt
             }
         }
 
+        using CreateDsvFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_DEPTH_STENCIL_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
+        void STDMETHODCALLTYPE H_CreateDepthStencilView(ID3D12Device* d, ID3D12Resource* r, const D3D12_DEPTH_STENCIL_VIEW_DESC* desc,
+            D3D12_CPU_DESCRIPTOR_HANDLE dst)
+        {
+            reinterpret_cast<CreateDsvFn>(g_orig[kCreateDepthStencilView])(d, r, desc, dst);
+            std::lock_guard lock(g_dsvLock);
+            if (!r) {
+                g_dsvs.erase(dst.ptr);
+                return;
+            }
+            const D3D12_RESOURCE_DESC rd = r->GetDesc();
+            DsvInfo info{ r, static_cast<std::uint32_t>(rd.Width), rd.Height, rd.DepthOrArraySize, 0, 1 };
+            if (desc && desc->ViewDimension == D3D12_DSV_DIMENSION_TEXTURE2DARRAY) {
+                info.firstSlice = desc->Texture2DArray.FirstArraySlice;
+                info.sliceCount = desc->Texture2DArray.ArraySize;
+            }
+            g_dsvs[dst.ptr] = info;
+        }
+
         void HookDevice(ID3D12Device* device)
         {
             static std::once_flag once;
@@ -534,6 +556,7 @@ namespace rt
                     { kCopyDescriptors, reinterpret_cast<void*>(&H_CopyDescriptors) },
                     { kCopyDescriptorsSimple, reinterpret_cast<void*>(&H_CopyDescriptorsSimple) },
                     { kCreateRenderTargetView, reinterpret_cast<void*>(&H_CreateRenderTargetView) },
+                    { kCreateDepthStencilView, reinterpret_cast<void*>(&H_CreateDepthStencilView) },
                     { kCreateCommittedResource, reinterpret_cast<void*>(&H_CreateCommittedResource) },
                     { kCreatePlacedResource, reinterpret_cast<void*>(&H_CreatePlacedResource) },
                 };
@@ -679,6 +702,15 @@ namespace rt
     }
 
     std::uint64_t UploadBufferCount() { return g_uploadCount.load(); }
+
+    bool LookupDsv(SIZE_T cpu, DsvInfo& out)  // 0.5.162
+    {
+        std::lock_guard lock(g_dsvLock);
+        auto it = g_dsvs.find(cpu);
+        if (it == g_dsvs.end()) return false;
+        out = it->second;
+        return true;
+    }
 
     bool LookupRtv(SIZE_T cpu, ID3D12Resource*& resource, DXGI_FORMAT& format)
     {

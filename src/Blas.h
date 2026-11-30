@@ -29,6 +29,11 @@ namespace rt
 
     // GPU address of the most recently built TLAS (0 until the first build).
     D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress();
+    // 0.5.184: every rigid object uses its LOD entry 1 mesh (stable while the game swaps detail). Alt+Numpad 1 toggles.
+    // The TLAS build and every ray pass read it in the same frame (BuildInstances AlphaTest bit 2, sun AlphaFlags bit 9,
+    // reflection Flags bit 21, probe ProbeFlags bit 0).
+    bool RigidLod1();
+    bool ToggleRigidLod1();
 
     void SetBlasSettings(const BlasSettings& s);
     void RequestSkinDump();  // 0.5.52: log the game's records of every skinned character copy (Numpad . probe)
@@ -45,6 +50,12 @@ namespace rt
     bool SceneSettling();
     // 0.5.104: 0 while settling, then rises to 1 over about 0.75 s (reflections, GI and thin glass fade in after a load).
     float RtFadeIn();
+    void WatchInstanceRecord(std::uint32_t record);  // 0.5.172 diagnostic
+    // 0.5.185: Alt+Numpad . (mark): log the character events of the last 8 seconds on the next frame.
+    void MarkCharacterEvents();
+    // 0.5.174: [Debug] bVerboseLog (defined in main.cpp). The RT03 diagnostics ([mask], [scene], [watch], [sun],
+    // [shadowmaps]) only run with it on.
+    bool VerboseLog();
     // 0.5.111: dump entry `material` of every CPU-readable structured buffer in the global scene table (slots 0..63) on
     // the next frame. For finding the material tables of families other than 0 (standard) and 3 (vegetation).
     void RequestTableDump(std::uint32_t family, std::uint32_t material);

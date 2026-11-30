@@ -113,5 +113,12 @@ namespace rt
 
     // 0.2.22: render target views by CPU handle (resource and view format), for the reflection survey.
     bool LookupRtv(SIZE_T cpu, ID3D12Resource*& resource, DXGI_FORMAT& format);
+    // 0.5.162: the texture behind a depth-stencil view (tracked from CreateDepthStencilView).
+    struct DsvInfo
+    {
+        ID3D12Resource* res;
+        std::uint32_t   width, height, arraySize, firstSlice, sliceCount;
+    };
+    bool LookupDsv(SIZE_T cpu, DsvInfo& out);
     UINT RtvIncrement();
 }

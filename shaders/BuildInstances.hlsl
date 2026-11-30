@@ -39,7 +39,7 @@ cbuffer Params : register(b0)
     float SkinRadius;    // 0.2.32: skinned instances within this distance become candidates (0 = no skinned instances)
     uint  SkinSlotCount; // 0.2.32: slots in SkinSlots
     float MinAngle;      // 0.6.0 work (0.5.100): leave out rigid objects whose bounding radius / distance is below this (0 = off)
-    uint  UseSolidBits;  // 0.5.126: 1 = SolidBits is bound
+    uint  UseSolidBits;  // 0.5.126: bit 0 = SolidBits is bound; 0.5.172: bits 1+ = watched record + 1 (0 = none)
     uint  UsePhantomBits;  // 0.5.134: 1 = PhantomBits is bound
 };
 // 0.5.134: 1 bit per record: objects the game doesn't draw (phantom detector in the sun pass).
@@ -57,6 +57,13 @@ static const uint kForceNonOpaque = 0x8;       // D3D12_RAYTRACING_INSTANCE_FLAG
 static const uint kHashOff = 4096;
 static const uint kHashSlots = 1u << 19;  // per table
 static const uint kDupCounts = 4088;
+static const uint kWatchOff = 3200;  // 0.5.172: 64 B about one watched record (diagnostic)
+// 0.5.183: detail-swap census. Counts at kLodSwapOff: [kind * 16 + family], kind 0 = LOD entry 0 switched down to one of
+// entries 1-3, 1 = back up to a mesh that isn't one of them, 2 = another mesh at the same level (re-streamed into a new
+// slot). Rigid records within 150 m of the camera, families 0-15. LodPrev: 8 B per record (entry 0 + 1, entry 1 + 1).
+static const uint kLodSwapOff = 3264;
+static const uint kLodRecords = 1u << 19;
+RWByteAddressBuffer LodPrev : register(u5);
 
 uint Pcg(uint v)
 {
@@ -108,6 +115,10 @@ void main(uint3 tid : SV_DispatchThreadID)
             Counter.Store4(32, uint4(0u, 0u, 0u, 0u));
             Counter.Store4(48, uint4(0u, 0u, 0u, 0u));
             Counter.Store2(kDupCounts, uint2(0u, 0u));
+            Counter.Store4(kWatchOff, uint4(0u, 0u, 0u, 0u));  // 0.5.172
+            Counter.Store4(kWatchOff + 48, uint4(0u, 0u, 0u, 0u));
+            [unroll] for (uint z = 0; z < 12u; ++z)
+                Counter.Store4(kLodSwapOff + z * 16u, uint4(0u, 0u, 0u, 0u));  // 0.5.183
             SkinCands.Store(0, 0u);
         }
         return;
@@ -122,7 +133,30 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (id >= InstanceCount)
         return;
 
+    // 0.5.183: detail-swap census (see kLodSwapOff).
+    if (id < kLodRecords && id < InstanceRecords && id * 4 < LodRecords)
+    {
+        const uint lb = id * 80;
+        const uint m0 = Lods.Load(lb + 4), e1 = Lods.Load(lb + 24), e2 = Lods.Load(lb + 44), e3 = Lods.Load(lb + 64);
+        const uint2 prev = LodPrev.Load2(id * 8);
+        if (prev.x != 0u && prev.y == e1 + 1u && prev.x != m0 + 1u && (Instances.Load(id * 96 + 4) >> 24) == 0u)
+        {
+            const float3 tp = asfloat(Instances.Load3(id * 96 + 32));
+            const uint fam = Lods.Load(lb) & 0x1Fu;
+            if (fam < 16u && all(isfinite(tp)) && length(tp - PerSceneRows[0].xyz) < 150.0f)
+            {
+                const uint pm = prev.x - 1u;
+                const bool nowLow = m0 == e1 || m0 == e2 || m0 == e3;
+                const bool wasLow = pm == e1 || pm == e2 || pm == e3;
+                const uint kind = (nowLow && !wasLow) ? 0u : ((!nowLow && wasLow) ? 1u : 2u);
+                Counter.InterlockedAdd(kLodSwapOff + (kind * 16u + fam) * 4u, 1u);
+            }
+        }
+        LodPrev.Store2(id * 8, uint2(m0 + 1u, e1 + 1u));
+    }
+
     bool valid = id < InstanceRecords && id * 4 < LodRecords;
+    uint watchMesh = 0xFFFFFFFFu;  // 0.5.172
     float4 q = 0;
     float3 t = 0;
     float s = 0;
@@ -131,7 +165,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     bool glass = false;   // 0.2.44
     bool effect = false;  // 0.2.64
     bool glowCard = false, screen = false;  // 0.5.121
+    bool window = false;  // 0.5.142
+    bool fam12 = false;   // 0.5.153: family 12 (phantom detector mode 2)
     uint flags = kTriangleCullDisable;
+    bool terrain = false;  // 0.5.186
     uint hitGroup = 0;  // 0.2.67: 1 = the player's own (first-person) body: rays ignore it within kHeadRadius of the camera
     if (valid)
     {
@@ -141,6 +178,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         s = asfloat(Instances.Load(ib + 44));
         const uint bones = Instances.Load(ib + 4) >> 24;
         const uint mesh = Lods.Load(id * 4 * 20 + 4);
+        watchMesh = mesh;
         const float qq = dot(q, q);
         // 0.2.12: also reject absurd positions (half-written records during loads): |t| over 1e6 units.
         valid = mesh < MeshCount && abs(qq - 1.0f) < 0.01f && s > 0.0f && s < 1000.0f && all(isfinite(t)) &&
@@ -157,8 +195,13 @@ void main(uint3 tid : SV_DispatchThreadID)
                 {
                     uint c;
                     SkinCands.InterlockedAdd(0, 1u, c);
-                    if (c < kSkinCandidates)
-                        SkinCands.Store4(16 + c * 16, uint4(id, mesh, asuint(dist), 0u));
+                    // 0.5.197: with stable detail on (AlphaTest bit 2), LOD entry 1's mesh. Entry 0 switched up to 20 times a frame
+                    // in a Neon crowd ([chars]: 1,200-13,900 mesh changes per 600 frames), and the CPU reads these candidates
+                    // kRing frames late: it posed the old mesh with the new frame's skeleton, and garbled characters cast
+                    // dark blobs on empty floors. The ray shaders' RecordMesh already uses entry 1 then.
+                    const uint skinMesh = (AlphaTest & 4u) != 0u ? Lods.Load(id * 80 + 24) : mesh;
+                    if (c < kSkinCandidates && skinMesh < MeshCount)
+                        SkinCands.Store4(16 + c * 16, uint4(id, skinMesh, asuint(dist), 0u));
                 }
                 for (uint i = 0; i < SkinSlotCount; ++i)
                 {
@@ -207,13 +250,23 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
         else if (valid)
         {
-            blas = BlasAddr.Load2(mesh * 8);
-            const uint mb = mesh * 52;
+            // 0.5.182: vegetation (family 3) uses LOD entry 1, whose mesh doesn't change while the game streams the full
+            // mesh in and out (RecordMesh in AlphaTest.hlsli: the ray shaders use the same rule).
+            // 0.5.184: AlphaTest bit 2 = every rigid object (RT_RIGID_LOD1 in the ray shaders).
+            const uint useMesh = ((Lods.Load(id * 80) & 0x1Fu) == 3u || (AlphaTest & 4u) != 0u) ? Lods.Load(id * 80 + 24) : mesh;
+            valid = useMesh < MeshCount;
+            blas = valid ? BlasAddr.Load2(useMesh * 8) : uint2(0u, 0u);
+            const uint mb = (valid ? useMesh : 0u) * 52;
             const uint handle = Meshes.Load(mb);
             const float meshScale = asfloat(Meshes.Load(mb + 48));
             k = s * meshScale * 32767.0f * (((handle >> 30) & 1u) ? 2.0f : 1.0f);
             // |SNORM| <= 1, so k bounds the instance's half-extent in world units.
             valid = (blas.x | blas.y) != 0 && k > 0.0f && k <= MaxExtent;
+            // 0.5.186: a coarse ground tile: the 288-triangle, 146-vertex landscape grid (16 or 32 m, unrotated). The game draws
+            // the near ground through another path (no record matches it), and these tiles sit up to ~1.3 m off it. Akila: one
+            // floated above a path, and the sun ray from the path left it through its underside 1.4 m up: a big angular
+            // shadow. Tagged hit group 3 below (like giant blocks): sun and lamp shadow rays pass their back faces.
+            terrain = valid && Meshes.Load(mb + 32) == 864u && Meshes.Load(mb + 44) == 146u && abs(q.x) + abs(q.y) + abs(q.z) < 1e-4f;
             // 0.5.65: the first-person weapon (rigid, not skinned) showed in reflections. 0.5.68: the near-camera probe
             // showed it is ~50 records (63136..63185 in Neon) right next to the player's own skinned records
             // (63159..63165), and that some parts have a size bound of 2 or 10 m (the bound is loose), so 0.5.65's
@@ -259,15 +312,38 @@ void main(uint3 tid : SV_DispatchThreadID)
                 flags |= kForceNonOpaque;
             // 0.2.44: glass. Standard materials whose flags (+108) have bit 0 clear are not drawn as solid surfaces
             // (window panes 0x12, solid geometry 0x11 in the probe data). Shadow and reflection rays skip mask 0x02.
-            glass = (AlphaTest & 2u) && type == 0 && material < MaterialCount && (Materials.Load(material * 288 + 108) & 1u) == 0;
+            // 0.5.150: ...or with bit 1 set (0x13: see-through though bit 0 is set). Jemison probe: an odd bright angular shape
+            // on a polished floor was the reflection of instance 59917, a moving 46-triangle object ~8 m across just above
+            // the floor (material flags 0x13, never drawn: likely a hologram), lit brightly by our lamps. Solid materials in
+            // the probes read 0x11, window glass 0x12.
+            glass = (AlphaTest & 2u) && type == 0 && material < MaterialCount && ((Materials.Load(material * 288 + 108) & 3u) != 1u);
             // 0.2.64: LOD dword 0 = material 0, the game's blank default entry: smoke sheets, haze volumes and other effect
             // meshes (F8 dump in Neon). Not glass: they get their own mask 0x04, which no reflection or glass ray traces.
             effect = (AlphaTest & 2u) && bucket == 0u;
+            // 0.5.138: the game's other built-in standard materials (indices 1..15, made at startup before any content). New
+            // Atlantis probes at night: 288-triangle half-spheres 16-32 m across, centred on the floor (instances 5, 6 and
+            // 8819, materials 5 and 6, never drawn) cast big curved sun shadows over the spaceport plaza and, seen from below,
+            // lit a walkway yellow through GI. Effects too: no ray traces them.
+            // 0.5.151: family 12 too. Jemison night window probe: instances 29417/29418 (family 12, materials 10 and 11,
+            // 20/48 triangles, never drawn) stand in front of the big window; the floor reflected them lit by our lamps
+            // (HDR 1.8) instead of the dark window. Family 12's real screens use content materials (72).
+            effect = effect || ((AlphaTest & 2u) && (type == 0u || type == 12u) && material >= 1u && material < 16u);
+            // 0.5.199: family 12 up to built-in material 31. The Eye (space station): an invisible 8 m family-12 box (material
+            // 17, 1496 tris) around a room. Every reflection ray hit it 0.2-0.4 m out (a noisy ceiling), and it cast sun
+            // shadows 0.26 m above the floor. Family 12's real screens use content materials (72 and up).
+            effect = effect || ((AlphaTest & 2u) && type == 12u && material >= 1u && material < 32u);
             // 0.5.121: glowing cards and screens. Probe on the Jemison/MAST walkway: a long hard sun shadow came from two
             // invisible 16 m panels 0.4 m above the floor: instance 180 (standard material with emission, not drawn as a
             // solid surface: a light-shaft / hologram card) and instance 173 (family 7, the screen/hologram family).
             glowCard = glass && Materials.Load(material * 288 + 16) != 0u;  // emission flags set
             screen = (AlphaTest & 2u) && type == 7u;
+            fam12 = (AlphaTest & 2u) && type == 12u;
+            // 0.5.142: material family 13 is window glass (Neon storefront panes, the spaceport's glass roof: 16-triangle
+            // panes in the lattice). Not tagged as glass before (the glass rule only reads family 0), so the roof panes
+            // cast solid moon shadows and the phantom detector had to remove them, flickering, and taking thin real beams
+            // with them. Mask 0x20: no shadow, GI or reflection ray hits a window; the glass pass still finds it with its
+            // "anything in front" search (mask 0xEB).
+            window = (AlphaTest & 2u) && type == 13u;
         }
     }
 
@@ -300,12 +376,21 @@ void main(uint3 tid : SV_DispatchThreadID)
             Counter.Store(o + 48, asuint(q.w));
         }
     }
+    // 0.5.172 diagnostic: the watched record (the probe's last sun blocker): seen, accepted, mesh, hit group, BLAS,
+    // size, flags, position and scale. The final ray mask is added below for accepted instances.
+    const bool watched = (UseSolidBits >> 1) != 0u && id == (UseSolidBits >> 1) - 1u;
+    if (watched)
+    {
+        Counter.Store4(kWatchOff, uint4(1u, valid ? 1u : 0u, watchMesh, hitGroup));
+        Counter.Store4(kWatchOff + 16, uint4(blas.x, blas.y, asuint(k), flags));
+        Counter.Store4(kWatchOff + 32, asuint(float4(t, s)));
+    }
     if (!valid)
         return;
     // 0.5.132: hit group 3 = a giant rigid object (over 150 m across): the city's distant-detail blocks (a 512 m block
     // at round coordinates under Jemison, never drawn up close). Sun rays pass their back faces at any distance: up
     // close, our copy of such a block sits up to 0.4 m off the real floor and shadowed it in big curved patches.
-    if (hitGroup == 0u && k * 1.7320508f > 150.0f)
+    if (hitGroup == 0u && (k * 1.7320508f > 150.0f || terrain))  // 0.5.186: + ground tiles
         hitGroup = 3u;
     uint slot;
     Counter.InterlockedAdd(0, 1u, slot);
@@ -351,13 +436,17 @@ void main(uint3 tid : SV_DispatchThreadID)
     // 0.5.126: a glass-tagged object the game draws solid (Jemison Mercantile wall panel, material flags 0x12 like a window
     // pane) also gets the solid mask: reflection rays went through it and picked up the far hall or the game's cubemap.
     // It keeps the glass bit, so the glass pass goes on scoring it.
-    const bool drawnSolid = glass && UseSolidBits != 0u && id < (1u << 19) && ((SolidBits.Load((id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u;
+    const bool drawnSolid = glass && (UseSolidBits & 1u) != 0u && id < (1u << 19) && ((SolidBits.Load((id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u;
     // 0.5.134: an object the game doesn't draw (phantom bit) gets mask 0x10: no shadow, reflection or GI ray traces it,
     // only the sun pass's phantom detector (mask 0x11), which clears the bit once the game draws it again.
-    const bool phantom = UsePhantomBits != 0u && (hitGroup == 0u || hitGroup == 3u) && id < (1u << 19) &&
+    // 0.5.153: UsePhantomBits 2 = only family 12 objects (never-drawn panes in front of the Jemison window, materials 10,
+    // 11 and 22: the floor reflected them lit white). Family 12 screens are drawn, so they keep their mask.
+    const bool phantom = (UsePhantomBits == 1u || (UsePhantomBits == 2u && fam12)) && (hitGroup == 0u || hitGroup == 3u) && id < (1u << 19) &&
                          ((PhantomBits.Load((id >> 5) * 4u) >> (id & 31u)) & 1u) != 0u;
-    const uint mask = (AlphaTest & 2u) ? (effect ? 0x04u : glowCard ? 0x10u : phantom ? 0x10u : drawnSolid ? 0x03u : glass ? 0x02u : screen ? 0x08u : 0x01u) : 0xFFu;  // 0.2.44, 0.2.64 effects
+    const uint mask = (AlphaTest & 2u) ? (effect ? 0x04u : glowCard ? 0x10u : phantom ? 0x10u : window ? 0x20u : drawnSolid ? 0x03u : glass ? 0x02u : screen ? 0x08u : 0x01u) : 0xFFu;  // 0.2.44, 0.2.64 effects
     Out.Store(o + 48, (id & 0xFFFFFFu) | (mask << 24));  // InstanceID = record index | InstanceMask
+    if (watched)
+        Counter.Store4(kWatchOff + 48, uint4(mask, slot, hitGroup, 1u));  // 0.5.172
     Out.Store(o + 52, hitGroup | (flags << 24));          // hit group offset (0.2.67: 1 = player) | flags
     Out.Store2(o + 56, blas);
 }

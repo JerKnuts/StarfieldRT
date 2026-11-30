@@ -43,7 +43,7 @@ namespace rt
         void PushConstants(ID3D12GraphicsCommandList* list, C& c)
         {
             const UINT fade = static_cast<UINT>(RtFadeIn() * 255.0f + 0.5f);
-            c.flags = (c.flags & 0x00FFFFFFu) | (fade << 24);
+            c.flags = (c.flags & 0x00DFFFFFu) | (RigidLod1() ? (1u << 21) : 0u) | (fade << 24);  // 0.5.184: bit 21 = rigid LOD 1
             list->SetComputeRoot32BitConstants(0, 27, &c, 0);
         }
         ReflectionSettings          g_settings;
@@ -265,17 +265,31 @@ namespace rt
             }
             auto f = [&](int i) { float v; std::memcpy(&v, &d[i], 4); return v; };
             static const char* const kLookup[] = { "not tried", "off screen last frame", "on screen but unusable there (smoke/glass/metal)",
-                                                   "on screen, distance checked" };
+                                                   "on screen but at another distance (something else drawn there)" };  // 0.5.146: 3 with "our shading" = mismatch
             REX::INFO("Starfield RT: [R] reflection ray at the crosshair (surface {:.2f} m away, roughness {:.3f}, weight {:.3f}): "
                       "direction ({:.2f}, {:.2f}, {:.2f})", f(7), f(27), f(24), f(20), f(21), f(22));
+            // 0.5.195: the nearest object hidden from reflection rays along the same ray (mask 0xF6), and whether it is in front.
+            auto hidden = [&] {
+                if (!d[28]) {
+                    REX::INFO("Starfield RT: [R]   nothing hidden from reflection rays along this ray");
+                    return;
+                }
+                const bool inFront = !d[1] || f(30) < f(3);
+                REX::INFO("Starfield RT: [R]   hidden from reflection rays: instance {} at {:.2f} m (LOD dword {:#x}: family {}, material {}; hit group {}, {} face; "
+                          "material flags +108 {:#x}, emission flags +16 {:#x}){}",
+                    d[29], f(30), d[31], d[31] & 0x1Fu, (d[31] >> 13) & 0x7FFFu, d[32], d[33] ? "front" : "back", d[34], d[35],
+                    inFront ? " -- IN FRONT of what the reflection shows" : "");
+            };
             if (!d[1]) {
                 REX::INFO("Starfield RT: [R]   no hit; uses the game's probe ({:.3f}, {:.3f}, {:.3f})", f(16), f(17), f(18));
+                hidden();
                 return;
             }
             REX::INFO("Starfield RT: [R]   hit instance {} at {:.2f} m, LOD dword {:#x} (family {}, material {}); colour from {} ({})",
-                d[2], f(3), d[4], d[4] & 0x1Fu, (d[4] >> 13) & 0x7FFFu, d[6] ? "THE SCREEN" : "OUR SHADING", kLookup[(std::min)(d[5], 3u)]);
+                d[2], f(3), d[4], d[4] & 0x1Fu, (d[4] >> 13) & 0x7FFFu, d[6] ? "THE SCREEN" : "OUR SHADING", d[6] ? "on screen, distance checked" : kLookup[(std::min)(d[5], 3u)]);
             REX::INFO("Starfield RT: [R]   used HDR ({:.3f}, {:.3f}, {:.3f}); our shading HDR ({:.3f}, {:.3f}, {:.3f}); game probe ({:.3f}, {:.3f}, {:.3f})",
                 f(8), f(9), f(10), f(12), f(13), f(14), f(16), f(17), f(18));
+            hidden();
         }
 
         void LogMainDump(const std::uint32_t* d)
@@ -346,18 +360,55 @@ namespace rt
         ComPtr<ID3D12Resource>      g_out;            // R11G11B10 footprint, UNORDERED_ACCESS between uses
         ComPtr<ID3D12Resource>      g_in;             // 0.2.27: copy of the game's specular, COPY_DEST between uses
         std::uint64_t               g_bufBytes = 0;
-        std::vector<ComPtr<ID3D12Resource>> g_old;    // kept alive after a resize (may still be in flight)
+        // 0.5.157: buffers replaced by a resize stay alive for a few seconds (the GPU may still use them), then are freed.
+        // Before, they were kept forever: every alt-tab or screenshot that briefly changed the render size leaked ~0.5 GB.
+        struct Retired
+        {
+            ComPtr<ID3D12Resource> res;
+            std::uint64_t          tick;
+        };
+        std::vector<Retired> g_old;
+        void Retire(ComPtr<ID3D12Resource>&& r)
+        {
+            if (r) g_old.push_back({ std::move(r), GetTickCount64() });
+        }
+        void SweepRetired()  // under g_lock
+        {
+            const std::uint64_t now = GetTickCount64();
+            std::erase_if(g_old, [now](const Retired& r) { return now - r.tick > 3000; });
+        }
+        // 0.5.157: the glossy buffer and the GI buffer hold caches (glow memory, correction cache) at offsets that depend
+        // on the render size. A size change (alt-tab, screenshot tools, menus) left stale data at the new offsets, which
+        // showed as pink or patterned reflections until the game restarted. Now a size change gives fresh, zeroed buffers.
+        // At most one such change per second, so two views of different sizes can't make it reallocate every frame.
+        UINT                        g_reflAllocW = 0, g_reflAllocH = 0, g_giAllocW = 0, g_giAllocH = 0;
+        std::uint64_t               g_lastSizeChange = 0;
+        // true = go ahead (sizes match, or a resize is allowed now); false = skip this pass this frame
+        bool SizeChangeAllowed(UINT w, UINT h, UINT aw, UINT ah)
+        {
+            if ((w == aw && h == ah) || aw == 0) return true;
+            const std::uint64_t now = GetTickCount64();
+            if (now - g_lastSizeChange < 1000) return false;
+            g_lastSizeChange = now;
+            return true;
+        }
         // 0.5.7: RR raw mode. While DLSS Ray Reconstruction runs, reflections and GI hand it one fresh sample per pixel:
         // no temporal accumulation, no spatial blur (RR is trained on raw path-traced noise and does both itself).
-        std::atomic<bool> g_rrRaw{ false };  // 0.5.10: off by default (flickers in game)
-        bool RawNow() { return g_rrRaw.load() && RayReconstructionRunning(); }
+        // 0.5.10: off by default (flickered); 0.5.148: on; 0.5.149: 0 = our filters, 1 = raw, 2 = mixed (default): raw only for
+        // reflections on polished surfaces (roughness < kMixedRawRough), which RR cleans up best; rough reflections and GI keep
+        // our filters (full raw was very noisy while moving, until RR settled).
+        std::atomic<int> g_rrRaw{ 2 };
+        bool RawNow() { return g_rrRaw.load() == 1 && RayReconstructionRunning(); }
+        bool MixedNow() { return g_rrRaw.load() == 2 && RayReconstructionRunning(); }
         void NoteRaw(bool raw)
         {
             static int last = -1;
-            if (static_cast<int>(raw) != last) {
-                last = raw;
-                REX::INFO("Starfield RT: [RR] raw mode {}", raw ? "on: reflections and GI unfiltered, 1 sample per pixel (RR denoises)"
-                                                                 : "off: our own temporal + spatial filters");
+            const int m = raw ? 1 : (MixedNow() ? 2 : 0);
+            if (m != last) {
+                last = m;
+                REX::INFO("Starfield RT: [RR] raw mode {}", m == 1 ? "on: reflections and GI unfiltered, 1 sample per pixel (RR denoises)"
+                                                          : m == 2 ? "mixed: polished-surface reflections unfiltered (RR denoises), rough ones and GI filtered"
+                                                                   : "off: our own temporal + spatial filters");
             }
         }
 
@@ -627,11 +678,14 @@ namespace rt
         if (!g_ready) return "skipped: pipeline unavailable";
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
+        SweepRetired();  // 0.5.157
+        if (!SizeChangeAllowed(width, height, g_reflAllocW, g_reflAllocH)) return "skipped: render size changing";
+        const bool resized = width != g_reflAllocW || height != g_reflAllocH;
         const UINT pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
         const std::uint64_t need = std::uint64_t(pitch) * height;
-        if (need > g_bufBytes) {
-            if (g_out) g_old.push_back(std::move(g_out));
-            if (g_in) g_old.push_back(std::move(g_in));
+        if (need > g_bufBytes || resized) {
+            Retire(std::move(g_out));
+            Retire(std::move(g_in));
             if (!CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_out) ||
                 !CreateBuffer(device, need, false, D3D12_RESOURCE_STATE_COPY_DEST, g_in)) {
                 g_out.Reset();
@@ -651,9 +705,9 @@ namespace rt
         // 0.5.74: + 256 B for the crosshair reflection-ray dump at width * height * 48 + 1024 (past any trace layout).
         const std::uint64_t radNeed = (std::max)(std::uint64_t(width) * height * 48, cells * 48) + 1280 +
                                       (std::uint64_t(1) << 19) * 32;  // >= the old max(w*h*16, cells*48 + 512); 0.5.75: + correction cache; 0.5.109: + glow memory
-        if (radNeed > g_radBytes) {
+        if (radNeed > g_radBytes || resized) {
             g_reflHaveHistory = false;
-            if (g_rad) g_old.push_back(std::move(g_rad));
+            Retire(std::move(g_rad));
             if (!CreateBuffer(device, radNeed, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_rad)) {
                 g_radBytes = 0;
                 return "skipped: glossy buffer allocation failed";
@@ -661,6 +715,8 @@ namespace rt
             g_radBytes = radNeed;
             REX::INFO("Starfield RT: glossy reflection buffer {}x{} ({:.1f} MB)", width, height, radNeed / 1048576.0);
         }
+        g_reflAllocW = width;
+        g_reflAllocH = height;
 
         const std::uint64_t index = g_recorded++;
         CollectTime(index + kTimerSlots / 2);  // the slot recorded kTimerSlots/2 frames ago
@@ -701,7 +757,8 @@ namespace rt
                  (g_settings.offscreenProbeFloor ? 1024u : 0u) |  // 0.5.32
                  (g_settings.reflectSmoke ? 4096u : 0u) |         // 0.5.71
                  (g_settings.reflSourceView ? 8192u : 0u) |       // 0.5.72
-                 (g_settings.reflShadeCache ? 16384u : 0u),       // 0.5.75
+                 (g_settings.reflShadeCache ? 16384u : 0u) |      // 0.5.75
+                 (MixedNow() ? 131072u : 0u),                     // 0.5.149: mixed raw (bit 17)
              g_settings.sunIntensity, g_settings.ambient,
              // 0.5.24: in replace-all mode the fade range is unused; it carries the gloss (roughness scale) and strength
              g_settings.replaceAll ? g_settings.glossRoughScale : g_settings.fadeStart, g_settings.replaceAll ? g_settings.glossStrength : g_settings.fadeEnd,
@@ -901,11 +958,14 @@ namespace rt
         if (!g_ready || !g_giTracePso || !g_giTemporalPso || !g_giResolvePso) return "skipped: pipeline unavailable";
 
         const UINT width = static_cast<UINT>(td.Width), height = td.Height;
+        if (!SizeChangeAllowed(width, height, g_giAllocW, g_giAllocH) && (width != g_reflAllocW || height != g_reflAllocH))
+            return "skipped: render size changing";  // 0.5.157 (the reflection pass, earlier in the frame, may have taken this second's resize)
+        const bool resized = width != g_giAllocW || height != g_giAllocH;
         const UINT pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
         const std::uint64_t need = std::uint64_t(pitch) * height;
-        if (need > g_giBytes) {
-            if (g_giOut) g_old.push_back(std::move(g_giOut));
-            if (g_giIn) g_old.push_back(std::move(g_giIn));
+        if (need > g_giBytes || resized) {
+            Retire(std::move(g_giOut));
+            Retire(std::move(g_giIn));
             if (!CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_giOut) ||
                 !CreateBuffer(device, need, false, D3D12_RESOURCE_STATE_COPY_DEST, g_giIn)) {
                 g_giOut.Reset();
@@ -920,8 +980,8 @@ namespace rt
         const UINT tw = (width + ts - 1) / ts, th = (height + ts - 1) / ts;
         const std::uint64_t cellBytes = std::uint64_t(tw) * th * 16;
         const std::uint64_t bufNeed = cellBytes * 3 + 512 + (std::uint64_t(1) << 19) * 16;  // 0.4.7: 17 camera rows; 0.5.109: + glow memory
-        if (bufNeed > g_giBufBytes) {
-            if (g_giBuf) g_old.push_back(std::move(g_giBuf));
+        if (bufNeed > g_giBufBytes || resized) {
+            Retire(std::move(g_giBuf));
             if (!CreateBuffer(device, bufNeed, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_giBuf)) {
                 g_giBufBytes = 0;
                 return "skipped: GI buffer allocation failed";
@@ -931,6 +991,8 @@ namespace rt
             REX::INFO("Starfield RT: [GI] buffers {}x{}, trace grid {}x{} ({:.1f} MB)", width, height, tw, th,
                 (bufNeed + 2 * need) / 1048576.0);
         }
+        g_giAllocW = width;
+        g_giAllocH = height;
         if (width != g_giW || height != g_giH || ts != g_giTs) {
             g_giW = width;
             g_giH = height;
@@ -970,7 +1032,8 @@ namespace rt
              records ? in.materialCount : 0u,
              (in.contactData ? 1u : 0u) | (g_settings.hitShadows ? 0u : 4u) | (g_giHaveHistory && !raw ? 64u : 0u) | (mode == 2 ? 128u : 0u),
              g_settings.sunIntensity, g_settings.ambient,
-             (std::max)(g_settings.giRayLength, 1.0f), (std::max)(g_settings.giHistory, 1.0f), g_settings.probeAmbient, 0.0f,
+             (std::max)(g_settings.giRayLength, 1.0f), (std::max)(g_settings.giHistory, 1.0f), g_settings.probeAmbient,
+             (std::clamp)(g_settings.screenGlowBoost, 0.0f, 8.0f),  // 0.5.144: MinWeight slot = GiGlowBoost in the GI pass
              static_cast<UINT>(g_giFrame), raw ? 0.0f : (std::max)(g_settings.giRadius, 0.0f), ts,
              histWrite, (std::max)(g_settings.giScreenLight, 0.0f),
              records && in.vegMaterials ? in.vegMaterialCount : 0u, records && in.alphaParams ? in.alphaParamsCount : 0u,
@@ -1067,7 +1130,7 @@ namespace rt
         const UINT pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
         const std::uint64_t colorNeed = std::uint64_t(pitch) * height, prevNeed = std::uint64_t(width) * height * 8;
         if (colorNeed > g_giPrevColorBytes) {
-            if (g_giPrevColor) g_old.push_back(std::move(g_giPrevColor));
+            Retire(std::move(g_giPrevColor));
             if (!CreateBuffer(device, colorNeed, false, D3D12_RESOURCE_STATE_COPY_DEST, g_giPrevColor)) {
                 g_giPrevColorBytes = 0;
                 return "skipped: buffer allocation failed";
@@ -1075,7 +1138,7 @@ namespace rt
             g_giPrevColorBytes = colorNeed;
         }
         if (prevNeed > g_giPrevBytes) {
-            if (g_giPrev) g_old.push_back(std::move(g_giPrev));
+            Retire(std::move(g_giPrev));
             if (!CreateBuffer(device, prevNeed, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_giPrev)) {
                 g_giPrevBytes = 0;
                 g_giPrevValid = false;
@@ -1222,7 +1285,7 @@ namespace rt
         const std::uint64_t off[4] = { 0, size4, size4 * 2, size4 * 2 + size8 };
         const std::uint64_t need = off[3] + size4;
         if (need > g_rrBufBytes) {
-            if (g_rrBuf) g_old.push_back(std::move(g_rrBuf));
+            Retire(std::move(g_rrBuf));
             if (!CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_rrBuf)) {
                 g_rrBufBytes = 0;
                 return "skipped: buffer allocation failed";
@@ -1233,7 +1296,7 @@ namespace rt
         if (width != g_rrW || height != g_rrH || !g_rrTex[0]) {
             g_rrReady = false;
             for (int i = 0; i < 4; ++i) {
-                if (g_rrTex[i]) g_old.push_back(std::move(g_rrTex[i]));
+                Retire(std::move(g_rrTex[i]));
                 D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC d{};
                 d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -1350,7 +1413,7 @@ namespace rt
 
     int DirectLightsMode() { return g_dlMode.load(); }
 
-    void SetRrRaw(bool on) { g_rrRaw = on; }
+    void SetRrRaw(int mode) { g_rrRaw = (std::clamp)(mode, 0, 2); }
     bool ToggleThinGlassFallback() { return g_settings.thinGlassFallback = !g_settings.thinGlassFallback; }  // 0.5.13
     float AdjustThinGlassStrength(float factor)  // 0.5.81
     {
@@ -1363,7 +1426,7 @@ namespace rt
     bool ToggleReflectSmoke() { std::lock_guard lock(g_lock); return g_settings.reflectSmoke = !g_settings.reflectSmoke; }  // 0.5.71
     bool ToggleThinGlassScoreGate() { return g_settings.thinGlassScoreGate = !g_settings.thinGlassScoreGate; }  // 0.5.61
     bool ToggleThinGlassScreenColours() { return g_settings.thinGlassScreenColours = !g_settings.thinGlassScreenColours; }  // 0.5.95
-    bool ToggleRrRaw() { return !g_rrRaw.exchange(!g_rrRaw.load()); }
+    int CycleRrRaw() { const int m = (g_rrRaw.load() + 1) % 3; g_rrRaw = m; return m; }  // 0.5.149: off -> raw -> mixed
 
     // 0.5.28: baseline (everything off) setters.
     void SetReflectionModeRaw(int mode) { g_mode = mode; }
@@ -1415,8 +1478,8 @@ namespace rt
         const UINT tilesX = (width + 15) / 16, tilesY = (height + 15) / 16;
         const std::uint64_t need = std::uint64_t(pitch) * height, tilesNeed = std::uint64_t(tilesX) * tilesY * 528;  // 0.5.18: near + far lists per tile
         if (need > g_dlBufBytes) {
-            if (g_dlDiff) g_old.push_back(std::move(g_dlDiff));
-            if (g_dlSpec) g_old.push_back(std::move(g_dlSpec));
+            Retire(std::move(g_dlDiff));
+            Retire(std::move(g_dlSpec));
             if (!CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlDiff) ||
                 !CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlSpec)) {
                 g_dlDiff.Reset();
@@ -1427,7 +1490,7 @@ namespace rt
             g_dlBufBytes = need;
         }
         if (tilesNeed > g_dlTilesBytes) {
-            if (g_dlTiles) g_old.push_back(std::move(g_dlTiles));
+            Retire(std::move(g_dlTiles));
             if (!CreateBuffer(device, tilesNeed, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlTiles)) {
                 g_dlTilesBytes = 0;
                 return "skipped: buffer allocation failed";
@@ -1648,6 +1711,21 @@ namespace rt
         return g_settings.localLights;
     }
 
+    // 0.5.192: Numpad 5 steps the lamps at reflection / GI / glass hits: 100% -> 50% -> 25% -> off -> 100%. Returns the new
+    // scale (0 = off). Owner: a Cydonia hangar looked right with them off, but reflections lost too much.
+    float CycleLocalLights()
+    {
+        std::lock_guard lock(g_lock);
+        if (!g_settings.localLights) {
+            g_settings.localLights = true;
+            g_settings.localLightScale = 1.0f;
+        }
+        else if (g_settings.localLightScale > 0.75f) g_settings.localLightScale = 0.5f;
+        else if (g_settings.localLightScale > 0.375f) g_settings.localLightScale = 0.25f;
+        else g_settings.localLights = false;
+        return g_settings.localLights ? g_settings.localLightScale : 0.0f;
+    }
+
     int ToggleThinGlass()
     {
         std::lock_guard lock(g_lock);
@@ -1701,7 +1779,7 @@ namespace rt
         const std::uint64_t need = camOff + 512 + kGlassRingBytes;  // 0.5.98: + the centre-pixel ring
         if (need != g_glassBytes) {
             g_glassHaveCam = false;
-            if (g_glassBuf) g_old.push_back(std::move(g_glassBuf));
+            Retire(std::move(g_glassBuf));
             if (!CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_COPY_DEST, g_glassBuf)) {
                 g_glassBytes = 0;
                 return "skipped: buffer allocation failed";

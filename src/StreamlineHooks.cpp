@@ -58,6 +58,80 @@ namespace rt
         using PFn_slDLSSDSetOptions = sl::Result (*)(const sl::ViewportHandle&, const sl::DLSSDOptions&);
         using PFn_slIsFeatureLoaded = sl::Result (*)(sl::Feature, bool&);
         bool                      g_rrWanted = false;
+
+        // 0.5.156: Ray Reconstruction needs one complete Streamline 2.14+ set next to sl.interposer.dll, plus the RR files.
+        // A wrong or mixed set either fails slInit or crashes the game at start-up, so RR stays off unless the files
+        // check out. The reason is kept for an on-screen notice once the player is in game.
+        std::string g_rrBlockedReason;
+
+        bool FileVersion(const std::wstring& path, unsigned (&v)[4])
+        {
+            DWORD handle = 0;
+            const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &handle);
+            if (!size) return false;
+            std::vector<std::uint8_t> data(size);
+            if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return false;
+            VS_FIXEDFILEINFO* info = nullptr;
+            UINT len = 0;
+            if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info) return false;
+            v[0] = HIWORD(info->dwFileVersionMS);
+            v[1] = LOWORD(info->dwFileVersionMS);
+            v[2] = HIWORD(info->dwFileVersionLS);
+            v[3] = LOWORD(info->dwFileVersionLS);
+            return true;
+        }
+
+        std::string StreamlineSetProblem()
+        {
+            HMODULE interposer = GetModuleHandleW(L"sl.interposer.dll");
+            if (!interposer) return "sl.interposer.dll is not loaded";
+            wchar_t buf[MAX_PATH]{};
+            if (!GetModuleFileNameW(interposer, buf, MAX_PATH)) return "can't find the Streamline folder";
+            std::wstring dir(buf);
+            dir.resize(dir.find_last_of(L"\\/") + 1);
+            // The Streamline files the game and RR load. Every sl.* file must have the same version (2.14 or newer).
+            const wchar_t* slFiles[] = { L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss.dll", L"sl.dlss_d.dll", L"sl.dlss_g.dll", L"sl.reflex.dll", L"sl.pcl.dll" };
+            unsigned ref[4]{};
+            bool haveRef = false;
+            std::string versions;
+            std::string problem;
+            for (const wchar_t* f : slFiles) {
+                unsigned v[4]{};
+                const std::wstring path = dir + f;
+                const bool exists = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+                std::string name;
+                for (const wchar_t* c = f; *c; ++c) name += static_cast<char>(*c);
+                if (!exists) {
+                    versions += std::format(" {} missing,", name);
+                    // sl.dlss_g / sl.reflex / sl.pcl are optional for RR; the rest are required.
+                    if (problem.empty() && (name == "sl.common.dll" || name == "sl.dlss.dll" || name == "sl.dlss_d.dll"))
+                        problem = name + " is missing";
+                    continue;
+                }
+                if (!FileVersion(path, v)) {
+                    versions += std::format(" {} ?,", name);
+                    continue;
+                }
+                versions += std::format(" {} {}.{}.{},", name, v[0], v[1], v[2]);
+                if (!haveRef) {
+                    std::memcpy(ref, v, sizeof(ref));
+                    haveRef = true;
+                } else if (problem.empty() && (v[0] != ref[0] || v[1] != ref[1] || v[2] != ref[2])) {
+                    problem = std::format("mixed Streamline versions ({} is {}.{}.{}, sl.interposer.dll is {}.{}.{})", name, v[0], v[1], v[2],
+                        ref[0], ref[1], ref[2]);
+                }
+            }
+            unsigned ngx[4]{};
+            const std::wstring ngxPath = dir + L"nvngx_dlssd.dll";
+            if (FileVersion(ngxPath, ngx)) versions += std::format(" nvngx_dlssd.dll {}.{}.{}", ngx[0], ngx[1], ngx[2]);
+            else if (problem.empty()) problem = "nvngx_dlssd.dll is missing";
+            char narrow[MAX_PATH * 3]{};
+            WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, narrow, sizeof(narrow), nullptr, nullptr);
+            REX::INFO("Starfield RT: [SL] Streamline files in {}:{}", narrow, versions);
+            if (problem.empty() && haveRef && (ref[0] < 2 || (ref[0] == 2 && ref[1] < 14)))
+                problem = std::format("Streamline {}.{}.{} is too old (needs 2.14 or newer)", ref[0], ref[1], ref[2]);
+            return problem;
+        }
         std::atomic<bool>         g_rrPaused{ false };  // 0.5.13: Ctrl+Numpad 0 switches RR off live (plain DLSS-SR)
         PFn_slDLSSDSetOptions     g_rrSetOptions = nullptr;
         PFn_slIsFeatureLoaded     g_slIsFeatureLoaded = nullptr;
@@ -595,6 +669,13 @@ namespace rt
         if (done) return;
         done = true;
         g_rrWanted = rayReconstruction;
+        if (g_rrWanted) {  // 0.5.156
+            g_rrBlockedReason = StreamlineSetProblem();
+            if (!g_rrBlockedReason.empty()) {
+                g_rrWanted = false;
+                REX::WARN("Starfield RT: [SL] Ray Reconstruction off: {}. The game's own DLSS is used instead.", g_rrBlockedReason);
+            }
+        }
         constexpr const char* kDll = "sl.interposer.dll";
         g_slInit = reinterpret_cast<PFn_slInit>(PatchImport(kDll, "slInit", reinterpret_cast<void*>(&H_slInit)));
         g_slSetTag = reinterpret_cast<PFn_slSetTag>(PatchImport(kDll, "slSetTag", reinterpret_cast<void*>(&H_slSetTag)));
@@ -616,6 +697,7 @@ namespace rt
     }
 
     bool RayReconstructionWanted() { return g_rrWanted; }
+    const std::string& RayReconstructionBlockedReason() { return g_rrBlockedReason; }  // 0.5.156
 
     bool ToggleRrPaused() { return !g_rrPaused.exchange(!g_rrPaused.load()); }
     bool RrPaused() { return g_rrPaused.load(); }  // 0.5.77

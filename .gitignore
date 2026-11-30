@@ -14,8 +14,12 @@ dlls/
 *.dll
 !dist/**/*.dll
 
-# Logs and local editor state
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Logs and local editor / assistant state
 *.log
 .vs/
 .vscode/
-.claude/settings.local.json
+.claude/

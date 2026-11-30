@@ -37,7 +37,7 @@ namespace rt
         ComPtr<ID3D12Resource>      g_phantom;         // 0.5.134: phantom bits (64 KB) + per-record counts (4 B), always a UAV
         constexpr std::uint64_t     kPhantomBytes = 65536 + (std::uint64_t(1) << 19) * 4;
         std::uint64_t               g_visBytes = 0;
-        std::vector<ComPtr<ID3D12Resource>> g_oldVisBuffers;  // kept alive after a resize (may still be in flight)
+        std::vector<std::pair<ComPtr<ID3D12Resource>, std::uint64_t>> g_oldVisBuffers;  // kept 3 s after a resize (may still be in flight); 0.5.157: then freed
         std::atomic<bool>           g_softLive{ true };
         std::once_flag              g_once;
         bool                        g_ready = false;
@@ -111,6 +111,7 @@ namespace rt
 
     namespace
     {
+        std::atomic<bool> g_depthOrigin{ true };  // 0.5.177: Alt+Numpad 3; 0.5.178: the default (RT08 fixed in game)
         std::atomic<int> g_liveMode{ -1 };  // -1 = follow settings; otherwise overrides mode
 
         // ---- debug probe ----
@@ -254,6 +255,7 @@ namespace rt
                 REX::INFO("Starfield RT: PROBE primary ray missed the TLAS (visible surface not in the TLAS)");
             }
             if (u(32)) {
+                if (VerboseLog()) WatchInstanceRecord(u(40));  // 0.5.172: watch this blocker in the TLAS build every frame
                 REX::INFO("Starfield RT: PROBE sun ray BLOCKED by instance {} (mesh {}, triangle {}) {:.2f} m from the surface, {} face, "
                           "{} tris, ~{:.1f} m across, placed at ({:.1f}, {:.1f}, {:.1f})",  // 0.5.58
                     u(40), u(48), u(44), f(36), u(316) ? "front" : "back", u(496 + 32) / 3,
@@ -264,6 +266,9 @@ namespace rt
             } else {
                 REX::INFO("Starfield RT: PROBE sun ray reached the sun (no RT shadow here)");
             }
+            if (u(1504))  // 0.5.141
+                REX::INFO("Starfield RT: PROBE   sun ray passes instance {} at {:.2f} m, masked out (mask 0x10: marked not drawn by the phantom detector, or a glowing card)",
+                    u(1508), f(1512));
             LogCandidates(d, "centre");
             if (u(552)) {
                 REX::INFO("Starfield RT: PROBE   UV fetch debug: inst {} prim {} mesh {} firstIndex {} (vertex count {}, position handle {:#x}) "
@@ -287,6 +292,7 @@ namespace rt
             int alphaSeen = 0, alphaSolid = 0, loggedCandidates = 0;
             std::map<std::uint32_t, Info> by;
             int surfaces = 0, shadowed = 0, primaryMiss = 0, mismatch = 0, inFront = 0, behind = 0;
+            std::map<std::uint32_t, int> masked;  // 0.5.141: unblocked sun rays that pass a mask-0x10 object
             for (UINT i = 1; i < kProbeSamples; ++i) {
                 const std::uint8_t* s = d + i * kSampleBytes;
                 if (Dw(s, 0) != 0x52545052u || Fl(s, 24) <= 0.0f) continue;  // not written / sky
@@ -315,6 +321,7 @@ namespace rt
                     e.rec = s + 320;  // prefer the sun-ray copy (same records)
                     e.mat = s + 1072;
                 }
+                if (!Dw(s, 32) && Dw(s, 1504)) ++masked[Dw(s, 1508)];
                 const std::uint32_t nc = (std::min)(Dw(s, 552), 4u);
                 for (std::uint32_t c = 0; c < nc; ++c) {
                     ++alphaSeen;
@@ -328,6 +335,15 @@ namespace rt
             REX::INFO("Starfield RT: PROBE GRID {}x{}: {} surface samples, {} sun-blocked, {} primary misses, {} primary/depth mismatches ({} TLAS in front, {} TLAS behind), {} distinct instances",
                 kGridX, kGridY, surfaces, shadowed, primaryMiss, mismatch, inFront, behind, by.size());
             REX::INFO("Starfield RT: PROBE GRID alpha test: {} alpha-tested surfaces met, {} counted as solid", alphaSeen, alphaSolid);
+            {
+                int total = 0;
+                std::string list;
+                for (const auto& [inst, c] : masked) {
+                    total += c;
+                    if (list.size() < 400) list += std::format(" {}x{}", inst, c);
+                }
+                REX::INFO("Starfield RT: PROBE GRID masked-out blockers (0x10): {} lit samples would be shadowed by them:{}", total, list);
+            }
             // Blockers that are never visible first: those are the suspects.
             std::vector<std::pair<std::uint32_t, Info>> list(by.begin(), by.end());
             std::stable_sort(list.begin(), list.end(), [](const auto& a, const auto& b) {
@@ -378,7 +394,7 @@ namespace rt
             struct { UINT w, h, px, py; float biasBase, biasPerUnit; UINT gridX, gridY, materials, vegMaterials, params, pad; } c{
                 in.width, in.height, in.width / 2, in.height / 2, g_settings.biasBase, g_settings.biasPerUnit, kGridX, kGridY,
                 in.materials && in.indexPool ? in.materialCount : 0u, in.vegMaterials && in.indexPool ? in.vegMaterialCount : 0u,
-                in.alphaParams ? in.alphaParamsCount : 0u, 0u };
+                in.alphaParams ? in.alphaParamsCount : 0u, RigidLod1() ? 1u : 0u };  // 0.5.184: ProbeFlags
             list->SetComputeRootSignature(g_probeSig.Get());
             list->SetPipelineState(g_probePso.Get());
             list->SetComputeRoot32BitConstants(0, 12, &c, 0);
@@ -445,6 +461,13 @@ namespace rt
 
     void SetSunShadowsLive(int mode) { g_liveMode = mode; }  // 0.5.28
 
+    bool ToggleDepthOrigin()  // 0.5.177
+    {
+        bool cur = g_depthOrigin.load();
+        while (!g_depthOrigin.compare_exchange_weak(cur, !cur)) {}
+        return !cur;
+    }
+
     int ToggleSunShadows()
     {
         const int configured = g_settings.mode != 0 ? g_settings.mode : 1;
@@ -452,6 +475,141 @@ namespace rt
         const int next = current == 0 ? configured : 0;
         g_liveMode = next;
         return next;
+    }
+
+    // 0.5.165 diagnostic (RT03): read back the engine's contact-shadow mask right after the RT sun pass wrote it, every
+    // 20 frames, and log a coarse map of it. If the mask flips while the screen flips, the RT write varies; if the mask
+    // stays shaded while the screen flips, the lighting takes its sun from somewhere else. 90 samples at most.
+    struct MaskSlot
+    {
+        ComPtr<ID3D12Resource> buf;
+        std::uint64_t          frame = ~0ull;
+        UINT                   w = 0, h = 0;
+        UINT64                 rowPitch = 0;
+        UINT                   traceW = 0, traceH = 0;
+        int                    mode = 0;  // 0.5.170: sun mode when sampled (2 normal, 4 hit distance, 5 alignment)
+    };
+    MaskSlot      g_maskSlots[4];
+    std::uint32_t g_maskSamples = 0;
+    void MaskWhy(const char* why);
+
+    void CollectMaskSamples(std::uint64_t frame)
+    {
+        for (auto& slot : g_maskSlots) {
+            if (slot.frame == ~0ull || frame < slot.frame + 6) continue;
+            void* base = nullptr;
+            const D3D12_RANGE rr{ 0, static_cast<SIZE_T>(slot.buf->GetDesc().Width) };  // 0.5.168: the last row is shorter than the pitch
+            const HRESULT mapped = slot.buf->Map(0, &rr, &base);
+            if (FAILED(mapped) || !base) MaskWhy("Map of the readback buffer failed");
+            if (SUCCEEDED(mapped) && base) {
+                const auto* px = static_cast<const std::uint8_t*>(base);
+                constexpr int kCols = 32, kRows = 12;
+                std::string map;
+                double total = 0, shadowed = 0, llTotal = 0, llShadowed = 0;
+                for (int gy = 0; gy < kRows; ++gy) {
+                    for (int gx = 0; gx < kCols; ++gx) {
+                        const UINT x0 = slot.w * gx / kCols, x1 = slot.w * (gx + 1) / kCols;
+                        const UINT y0 = slot.h * gy / kRows, y1 = slot.h * (gy + 1) / kRows;
+                        double sum = 0, n = 0;
+                        for (UINT y = y0; y < y1; y += 4)
+                            for (UINT x = x0; x < x1; x += 4) {
+                                const double v = px[y * slot.rowPitch + x] / 255.0;
+                                sum += v;
+                                ++n;
+                                total += 1;
+                                if (v < 0.5) shadowed += 1;
+                                if (gx < kCols / 3 && gy >= kRows / 2) {
+                                    llTotal += 1;
+                                    if (v < 0.5) llShadowed += 1;
+                                }
+                            }
+                        const double m = n ? sum / n : 1.0;
+                        map += m < 0.25 ? '#' : m < 0.75 ? '+' : '.';
+                    }
+                    if (gy + 1 < kRows) map += '/';
+                }
+                const D3D12_RANGE nw{ 0, 0 };
+                slot.buf->Unmap(0, &nw);
+                REX::INFO("Starfield RT: [mask] frame {}: mode {}, {}x{} mask (RT pass {}x{}), shadowed {:.0f}% of the screen, lower-left {:.0f}% | {}",
+                    slot.frame, slot.mode, slot.w, slot.h, slot.traceW, slot.traceH, total ? 100.0 * shadowed / total : 0.0,
+                    llTotal ? 100.0 * llShadowed / llTotal : 0.0, map);
+            }
+            slot.frame = ~0ull;
+        }
+    }
+
+    void MaskWhy(const char* why)  // 0.5.167: each early exit of the readback, logged once
+    {
+        static std::mutex lock;
+        static std::vector<const char*> seen;
+        std::lock_guard g(lock);
+        for (const char* w : seen) if (w == why) return;
+        seen.push_back(why);
+        REX::INFO("Starfield RT: [mask] readback skipped: {}", why);
+    }
+
+    void SampleMask(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
+    {
+        CollectMaskSamples(in.frame);
+        // 0.5.169: only once RT has fully faded in (0.5.168 spent 48 of 90 samples on loading), every 10 frames, 300 samples.
+        if (g_maskSamples >= 300 || in.frame % 10 != 0 || RtFadeIn() < 1.0f) return;
+        BufferView v{};
+        if (!LookupGpuTableAny(in.blurTable, 2, v)) return MaskWhy("blur table +2 not tracked");
+        if (!v.texture) return MaskWhy("blur table +2 is not a texture view");
+        ID3D12Resource* tex = v.texture;
+        const D3D12_RESOURCE_DESC td = tex->GetDesc();
+        if (td.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || td.Format < DXGI_FORMAT_R8_TYPELESS || td.Format > DXGI_FORMAT_R8_SINT) {  // 0.5.166: any 8-bit R8 (the mask is R8_TYPELESS)
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                REX::INFO("Starfield RT: [mask] blur table +2 is not an 8-bit R8 2D texture (format {}): no readback", static_cast<int>(td.Format));
+            }
+            return;
+        }
+        MaskSlot* slot = nullptr;
+        for (auto& s2 : g_maskSlots) if (s2.frame == ~0ull) { slot = &s2; break; }
+        if (!slot) return MaskWhy("no free readback slot");
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+        UINT64 total = 0;
+        device->GetCopyableFootprints(&td, 0, 1, 0, &fp, nullptr, nullptr, &total);
+        if (!slot->buf || slot->buf->GetDesc().Width < total) {
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = total;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            slot->buf.Reset();
+            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                    IID_PPV_ARGS(&slot->buf)))) return MaskWhy("readback buffer allocation failed");
+        }
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = tex;
+        b.Transition.Subresource = 0;
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        list->ResourceBarrier(1, &b);
+        D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+        src.pResource = tex;
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        dst.pResource = slot->buf.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = fp;
+        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        list->ResourceBarrier(1, &b);
+        slot->frame = in.frame;
+        slot->w = static_cast<UINT>(td.Width);
+        slot->h = td.Height;
+        slot->rowPitch = fp.Footprint.RowPitch;
+        slot->traceW = in.width;
+        slot->traceH = in.height;
+        slot->mode = CurrentSunMode();
+        if (g_maskSamples++ == 0)
+            REX::INFO("Starfield RT: [mask] first copy recorded at frame {} ({}x{}, format {})", in.frame, td.Width, td.Height, static_cast<int>(td.Format));
     }
 
     const char* RecordSunShadows(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
@@ -484,7 +642,9 @@ namespace rt
         {  // allocated even with soft shadows off: every root parameter must be bound
             const std::uint64_t need = std::uint64_t(in.width) * in.height * 8;
             if (need > g_visBytes) {
-                if (g_visBuffer) g_oldVisBuffers.push_back(std::move(g_visBuffer));
+                const std::uint64_t now = GetTickCount64();  // 0.5.157: free the ones replaced more than 3 s ago
+                std::erase_if(g_oldVisBuffers, [now](const auto& o) { return now - o.second > 3000; });
+                if (g_visBuffer) g_oldVisBuffers.emplace_back(std::move(g_visBuffer), now);
                 D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC desc{};
                 desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -509,12 +669,14 @@ namespace rt
             float sunTan; UINT rays, frame, softFlags;
         } c{
             in.width, in.height, static_cast<UINT>(mode), g_settings.maxDistance, g_settings.biasBase, g_settings.biasPerUnit,
-            alpha ? 1u : 0u, alpha && in.materials ? in.materialCount : 0u, alpha && in.vegMaterials ? in.vegMaterialCount : 0u,
+            (alpha ? 1u : 0u) | (RigidLod1() ? 512u : 0u), alpha && in.materials ? in.materialCount : 0u,  // 0.5.184: bit 9
+            alpha && in.vegMaterials ? in.vegMaterialCount : 0u,
             in.alphaParams ? in.alphaParamsCount : 0u,
             sunTan, static_cast<UINT>((std::clamp)(g_settings.rays, 1, 16)), static_cast<UINT>(in.frame),
             (soft ? 1u : 0u) | (static_cast<UINT>((std::clamp)(g_settings.maxBlurPx, 1, 32)) << 8) |
                 (static_cast<UINT>((std::clamp)(g_settings.softScale, 1, 4)) << 16) |
-                (static_cast<UINT>(RtFadeIn() * 255.0f + 0.5f) << 20) };  // 0.5.106: fade-in
+                (static_cast<UINT>(RtFadeIn() * 255.0f + 0.5f) << 20) |  // 0.5.106: fade-in
+                (g_depthOrigin.load() ? (1u << 28) : 0u) };              // 0.5.177: rays start at the depth point
         const UINT traceScale = soft ? static_cast<UINT>((std::clamp)(g_settings.softScale, 1, 4)) : 1u;
         static_assert(sizeof(c) == 56);
         D3D12_RESOURCE_BARRIER uav{};
@@ -573,6 +735,7 @@ namespace rt
         }
         timer::Stamp(list, timer::kAfterFilter);
         RecordProbe(device, list, in);
+        if (VerboseLog()) SampleMask(device, list, in);  // 0.5.165 diagnostic (0.5.174: verbose log only)
         return "applied";
     }
 }
@@ -581,4 +744,5 @@ namespace rt
 {
     // 0.5.134: see the phantom detector (RtSunShadow.hlsl). 0 when off or not created yet.
     D3D12_GPU_VIRTUAL_ADDRESS PhantomBits() { return g_phantom && g_settings.phantomDetect ? g_phantom->GetGPUVirtualAddress() : 0; }
+    unsigned PhantomMode() { return g_phantom && g_settings.phantomDetect ? static_cast<unsigned>(g_settings.phantomDetect) : 0u; }
 }

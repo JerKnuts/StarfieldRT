@@ -126,6 +126,7 @@ uint LoadU16(ByteAddressBuffer b, uint byteAddr)
 // reflected as solid slabs: the smeared yellow-green streaks on the plaza doors.
 #define RT_ALPHA_SHARED_DEFS
 #define AlphaSampler LinearWrap
+#define RT_RIGID_LOD1 ((Flags >> 21) & 1u)  // 0.5.184
 #include "AlphaTest.hlsli"
 // Traverses `q`, committing alpha-tested candidates only where they are solid (at most 32 per ray: past that the
 // candidate counts as solid, as in the shadow pass, so a ray through dense foliage cannot run for long).
@@ -150,6 +151,19 @@ static const float kCharSelfGap = 0.2f;
     else if (q.CandidateInstanceContributionToHitGroupIndex() == 2u && q.CandidateTriangleRayT() <= kCharSelfGap) { /* 0.5.12 */ } \
     else if (cand_ > 32 || AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) \
         q.CommitNonOpaqueTriangleHit(); } } }
+
+// 0.5.137: a GI ray that hits the BACK face of a solid (not alpha-tested) object, not a character, passes through it. The
+// game culls back faces, so from that side the object is drawn nowhere: what the ray "sees" is whatever lies behind it.
+// Probe on a New Atlantis walkway at night: all 15 GI rays from the floor hit the underside (back faces) of a 16 m object
+// above it (instance 8819, material 6) that the game never draws, and shaded it with its yellow material: a yellow band on
+// the floor. Alpha-tested cards (leaves) keep their back faces: they are drawn two-sided.
+bool GiPassesBackFace(uint inst, uint hitGroup)
+{
+    if (hitGroup == 2u)
+        return false;
+    AlphaMaterial m;
+    return !LoadAlphaMaterial(inst, m);
+}
 
 // 0.5.44: RT lamp shadow ray. A layer lying right on the shaded surface (the cover sheet over posters, instance 1445 in
 // the Jemison probe, hit at 0.00-0.01 m by every lamp) blocked all lamps, so posters went dark. A hit within
@@ -186,6 +200,34 @@ uint PixelInstance(float3 posRel)
     return cq.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? cq.CommittedInstanceID() : 0xFFFFFFFFu;
 }
 
+// 0.5.179: the object the lamp shadow ray starts inside: a camera ray searched only around the depth distance (no plain
+// glass) that hits an object clearly in front of the depth point. A coarse distance shell the game doesn't draw up
+// close (RT08: a 16 m shell 9-20 cm in front of a wall panel, swapping detail levels) blocked a spotlight from the
+// panel 0.55 m out, just past the self-gap, in one of its versions: the panel flashed lit. 0xFFFFFFFF = none.
+uint PixelShell(float3 posRel)
+{
+    const float d = length(posRel);
+    const float tol = max(0.15f, d * 0.05f);
+    RayDesc cr;
+    cr.Origin = PerSceneRows[0].xyz;
+    cr.Direction = posRel / max(d, 1e-4f);
+    cr.TMin = max(d - tol, 0.0f);
+    cr.TMax = d;
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> cq;
+    cq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x01u, cr);
+    uint c = 0;
+    while (cq.Proceed())
+    {
+        if (cq.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        {
+            if (++c > 64) cq.Abort();
+            else if (cq.CandidateInstanceContributionToHitGroupIndex() != 1u) cq.CommitNonOpaqueTriangleHit();
+        }
+    }
+    return cq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && cq.CommittedRayT() < d - (0.02f + d * 0.002f)
+               ? cq.CommittedInstanceID() : 0xFFFFFFFFu;
+}
+
 // 0.5.80: selfInst = the object drawn at the pixel (0xFFFFFFFE = not looked up yet; found lazily with a camera ray, only
 // when a hit lands inside the self-gap). A hit inside the gap on that same object is passed too, whatever way it faces:
 // a poster 10 m away had its lamps blocked at 0.13 m by its own frame (Ryujin lobby probe), which isn't parallel to it.
@@ -193,6 +235,7 @@ float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, floa
                     out uint hitInst)
 {
     hitInst = 0xFFFFFFFFu;
+    uint shellInst = 0xFFFFFFFEu;  // 0.5.179: found lazily, on the first back-face hit
     const float selfGap = 0.1f + viewDist * 0.02f;
     RayDesc sray;
     sray.Origin = origin;
@@ -202,25 +245,68 @@ float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, floa
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> sq;
     // 0.5.82: up to 8 tries (was 3): a poster is several layers of one object (cover, frame, backing), and after two
     // skips the third self-hit still counted as a shadow (probe: blocked at 0.20 m by the poster itself, 13 m away).
+    // 0.5.173: the first trace accepts any hit, not the nearest; after the first self-hit to pass, the ray is traced again
+    // from the start for the nearest hit (as the sun's TraceSun), so nothing between the start and that hit is skipped.
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> nq;
+    bool nearest = false;
     [loop] for (uint tries = 0; tries < 8; ++tries)
     {
-        sq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
-        PROCEED_ALPHA(sq)
-        if (sq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        bool hit, front;
+        float t;
+        uint prim, group;  // 0.5.186: + hit group
+        float3x4 o2w;
+        if (nearest)
+        {
+            nq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
+            PROCEED_ALPHA(nq)
+            hit = nq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+            t = nq.CommittedRayT();
+            hitInst = nq.CommittedInstanceID();
+            front = nq.CommittedTriangleFrontFace();
+            group = nq.CommittedInstanceContributionToHitGroupIndex();
+            prim = nq.CommittedPrimitiveIndex();
+            o2w = nq.CommittedObjectToWorld3x4();
+        }
+        else
+        {
+            sq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
+            PROCEED_ALPHA(sq)
+            hit = sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+            t = sq.CommittedRayT();
+            hitInst = sq.CommittedInstanceID();
+            front = sq.CommittedTriangleFrontFace();
+            group = sq.CommittedInstanceContributionToHitGroupIndex();
+            prim = sq.CommittedPrimitiveIndex();
+            o2w = sq.CommittedObjectToWorld3x4();
+        }
+        if (!hit)
             return -1.0f;
-        const float t = sq.CommittedRayT();
-        hitInst = sq.CommittedInstanceID();
-        bool skip = t <= kLampCoverGap || (!sq.CommittedTriangleFrontFace() && t < selfGap);
+        // 0.5.186: a back face of a giant block or a ground tile (hit group 3) never blocks lamp light, as for the sun.
+        // 0.5.188: nor does its front face. Lamps are local, and these coarse stand-ins sit up to a metre off what the game
+        // draws. Cydonia probes: a >150 m stand-in (instance 142625, family 6) ran 0.17-0.40 m above a floor and blocked a
+        // spotlight there: a long curved shadow line.
+        bool skip = t <= kLampCoverGap || group == 3u || (!front && t < selfGap);
         if (!skip && t < selfGap)
-            skip = abs(dot(GeometricNormal(hitInst, sq.CommittedPrimitiveIndex(), sq.CommittedObjectToWorld3x4(), dir), surfN)) > 0.8f;
+            skip = abs(dot(GeometricNormal(hitInst, prim, o2w, dir), surfN)) > 0.8f;
         if (!skip && t < selfGap)
         {
             if (selfInst == 0xFFFFFFFEu)
                 selfInst = PixelInstance(posRel);
             skip = hitInst == selfInst;
         }
+        if (!skip && !front)
+        {
+            if (shellInst == 0xFFFFFFFEu)
+                shellInst = PixelShell(posRel);  // 0.5.179
+            skip = hitInst == shellInst;
+        }
         if (!skip || tries == 7)
             return t;
+        if (!nearest)
+        {
+            nearest = true;  // same ray again, nearest hit first
+            continue;
+        }
         sray.TMin = t + 0.02f;
         if (sray.TMin >= range)
             return -1.0f;
@@ -271,8 +357,10 @@ void DumpGiRays(uint dl, float3 posRel, float3 nRaw, float viewDist)
         {
             rq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, ray);
             PROCEED_ALPHA_NOPLAYER(rq)
-            if (tries < 3 && rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && rq.CommittedRayT() < selfGap &&
-                (!rq.CommittedTriangleFrontFace() || rq.CommittedInstanceID() == selfInst))
+            if (tries < 3 && rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT &&
+                ((rq.CommittedRayT() < selfGap && (!rq.CommittedTriangleFrontFace() || rq.CommittedInstanceID() == selfInst)) ||
+                 (!rq.CommittedTriangleFrontFace() && GiPassesBackFace(rq.CommittedInstanceID(), rq.CommittedInstanceContributionToHitGroupIndex())) ||
+                 (rq.CommittedInstanceContributionToHitGroupIndex() == 3u && rq.CommittedRayT() < 1.5f)))  // 0.5.188: near stand-in hits
             {
                 ray.TMin = rq.CommittedRayT() + 0.01f;
                 ++skipped;
@@ -504,7 +592,11 @@ float3 LocalLights(float3 pw, float3 nw)
                 continue;
             // 0.4.3: only lamps bright enough to matter get the shadow ray (the first few found were often faint ones,
             // leaving the bright lamp next to the surface unshadowed: fireflies in room reflections).
-            if (shadowsLeft > 0 && range > 0.1f && dot(c, float3(0.2126f, 0.7152f, 0.0722f)) > 0.02f * LocalLightScale)
+            // 0.5.191: only lamps the game itself shadows (flags bit 20, as the on-screen lamp pass since 0.5.38): fill lamps the
+            // game leaves unshadowed often sit inside their fixtures. Nearest hit, stepping past coarse stand-ins (hit group 3:
+            // giant blocks, ground tiles), which never block lamps (0.5.188).
+            if (shadowsLeft > 0 && range > 0.1f && ((r0.x >> 20) & 1u) != 0u &&
+                dot(c, float3(0.2126f, 0.7152f, 0.0722f)) > 0.02f * LocalLightScale)
             {
                 --shadowsLeft;
                 RayDesc sray;
@@ -512,10 +604,23 @@ float3 LocalLights(float3 pw, float3 nw)
                 sray.Direction = rr * L.x + uu * L.y + f * L.z;
                 sray.TMin = 0.0f;
                 sray.TMax = range;
-                RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> sq;
-                sq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
-                PROCEED_ALPHA(sq)
-                if (sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> sq;
+                bool blocked = false;
+                [loop] for (uint tries = 0; tries < 3; ++tries)
+                {
+                    sq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
+                    PROCEED_ALPHA(sq)
+                    if (sq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+                        break;
+                    if (sq.CommittedInstanceContributionToHitGroupIndex() == 3u)
+                    {
+                        sray.TMin = sq.CommittedRayT() + 0.01f;
+                        continue;
+                    }
+                    blocked = true;
+                    break;
+                }
+                if (blocked)
                     continue;
             }
             sum += c;
@@ -536,7 +641,7 @@ float3 ShadeHit(float3 origin, float3 r, float t, uint instance, uint prim, floa
     float worldArea = 0.0f;
     if (MaterialCount != 0)
     {
-        const uint meshB = Lods.Load(instance * 80 + 4) * 52;
+        const uint meshB = RecordMesh(instance) * 52;
         const uint3 idx = TriangleIndices(meshB, prim);
         const uint posHandle = Meshes.Load(meshB + 0);
         if ((posHandle & 0x3FFFu) >= 8)
@@ -673,19 +778,32 @@ Surface LoadSurface(uint2 p, uint addr)
     sf.metal = saturate(mat.z);  // 0.5.128
     sf.ao = saturate(mat.x);
     const uint type = GType[g] & 15u;
-    if ((SmoothTypes >> type) & 1u)
-        sf.rough *= GlassRoughScale;  // 0.2.46: thick glass (doors) reflects sharply instead of like a smudged mirror
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + depth * PerSceneRows[15] + PerSceneRows[16];
     sf.posRel = h.xyz / h.w;
+    bool veg = false;
+    if ((SmoothTypes >> type) & 1u)
+    {
+        // 0.5.152: G-buffer type 2 isn't only glass: plant leaves are type 2 too (Jemison potted plant probes: family 3,
+        // roughness 0.51-0.62 turned into 0, so the leaves were noisy mirrors). Ask the ray scene what is drawn here and
+        // keep the game's roughness for vegetation. Only type-2 pixels pay for this camera ray.
+        const uint pi = PixelInstance(sf.posRel);
+        veg = pi != 0xFFFFFFFFu && (Lods.Load(pi * 80u) & 0x1Fu) == 3u;
+        if (!veg)
+            sf.rough *= GlassRoughScale;  // 0.2.46: thick glass (doors) reflects sharply instead of like a smudged mirror
+    }
     sf.viewDist = length(sf.posRel);
     sf.view = sf.posRel / max(sf.viewDist, 1e-4f);
     const bool replaceAll = (Flags & 2u) != 0;
     // 0.5.24: art controls (replace-all mode, where the fade range is unused): FadeStart = roughness scale (lower = sharper,
     // glossier reflections), FadeEnd = strength. Starfield's floors are fairly rough dielectrics, so physically their
     // reflections are faint and blurry; the Cyberpunk-like look wants them glossier.
-    if (replaceAll && type != 1 && type != 8)
-        sf.rough *= lerp(saturate(FadeStart), 1.0f, saturate(mat.z));  // 0.5.27: non-metals only (metals turned into dark, smeary mirrors)
+    // 0.5.154: not on leaves (see below).
+    // 0.5.198: both boosts fade out on rough surfaces (original roughness 0.3 -> 0.5): a dark rug (roughness 0.49) was made
+    // semi-gloss (0.27) and, being nearly black, showed the room as a sheen. Polished floors (0.1-0.25) keep the full boost.
+    const float boostFade = 1.0f - smoothstep(0.3f, 0.5f, sf.rough);
+    if (replaceAll && type != 1 && type != 8 && !veg)
+        sf.rough *= lerp(1.0f, lerp(saturate(FadeStart), 1.0f, saturate(mat.z)), boostFade);  // 0.5.27: non-metals only (metals turned into dark, smeary mirrors)
     if (type == 1 || type == 8)
         sf.k = 0.0f;  // skin/hair-like: the game's shader takes their roughness from a table; leave them to the game
     else
@@ -700,8 +818,14 @@ Surface LoadSurface(uint2 p, uint addr)
     const float3 f0r = f0 + (max((1.0f - sf.rough).xxx, f0) - f0) * fres;
     const float2 ab = BrdfLut.SampleLevel(LinearClamp, float2(sf.ndv, clamp(sf.rough, 0.045f, 0.95f)), 0).xy;
     sf.w = max(f0r * ab.x + ab.y, 1e-4f);
-    if (replaceAll)
-        sf.w = min(sf.w * lerp(max(FadeEnd, 0.0f), 1.0f, saturate(mat.z)), 1.0f.xxx);  // 0.5.24 strength; 0.5.27: non-metals only
+    // 0.5.154: leaves get no gloss or strength boost, and a third of the weight. Jemison atrium at night: the trees
+    // "glow" and Numpad 0 (reflections off) was the only toggle that darkened them. Probe: leaf roughness 0.71 was boosted
+    // to 0.39, and the reflection added 16x the game's own leaf specular (0.04 vs 0.0025 HDR). A leaf card inside a canopy
+    // sees mostly other leaves; the game's foliage shading keeps its specular faint.
+    if (veg)
+        sf.w *= 0.33f;
+    else if (replaceAll)
+        sf.w = min(sf.w * lerp(1.0f, lerp(max(FadeEnd, 0.0f), 1.0f, saturate(mat.z)), boostFade), 1.0f.xxx);  // 0.5.24 strength; 0.5.27: non-metals only; 0.5.198: faded on rough
     // 0.2.34: fade (not cut) faint reflections: the weight follows the viewing angle, so on a flat wall a hard
     // threshold made a visible circle (RT inside, nothing outside). Faint pixels fade to the game's value.
     const float wmax = max(sf.w.r, max(sf.w.g, sf.w.b)) * sf.k;
@@ -786,8 +910,29 @@ uint GlowTag(uint inst)
     const uint lod = Lods.Load(inst * 80u);
     return ((lod & 0x1Fu) == 7u ? (GlowPosHash(inst) | 0x40000000u) : lod) | 0x80000000u;
 }
+// 0.5.146: only surfaces that can make light learn a glow: standard materials with emission flags (+16), the video-screen
+// family 7, and families whose materials we can't read (shaded as a grey placeholder, so "brighter than ours" is all we
+// know). Never vegetation (family 3) or a standard material without emission. Probes in Jemison: a tree under spotlights
+// our lamps don't reach shaded at ~0.01 while the screen showed ~0.3, so it learned a "glow" and lit its surroundings
+// yellow-green through GI; a gold metal lattice (no diffuse colour, so our shading is black) learned one too, and the
+// gold trim reflecting it fizzed between that and the real on-screen colour.
+bool GlowEligible(uint inst)
+{
+    const uint lod = Lods.Load(inst * 80u);
+    const uint family = lod & 0x1Fu;
+    if (family == 3u)
+        return false;
+    if (family == 0u)
+    {
+        const uint material = (lod >> 13) & 0x7FFFu;
+        return material < MaterialCount && Materials.Load(material * 288u + 16u) != 0u;
+    }
+    return true;
+}
 void LearnGlow(uint addr, uint inst, float3 radiance, float3 ours, float k)
 {
+    if (!GlowEligible(inst))
+        return;
     const uint tag = GlowTag(inst);
     // 0.5.112: families whose materials we can't read (not 0 standard, not 3 vegetation) are shaded as a grey placeholder,
     // so "8x our shading" could out-shine a bright screen (a family 12 screen at HDR 2.9 / 1.0 / 3.4 never learned a glow).
@@ -808,6 +953,8 @@ void LearnGlow(uint addr, uint inst, float3 radiance, float3 ours, float k)
 }
 float3 GlowOf(uint addr, uint inst)
 {
+    if (!GlowEligible(inst))
+        return 0.0f;  // 0.5.146 (also drops glows learned before)
     const uint4 v = Rad.Load4(addr);
     const float3 g = asfloat(v.xyz);
     return (v.w == GlowTag(inst) && all(isfinite(g))) ? max(g, 0.0f) : 0.0f;
@@ -889,7 +1036,11 @@ void TraceGlossy(uint2 q)
                 const uint2 d = PrevFrame.Load2((pp.y * Size.x + pp.x) * 8);
                 const float expect = length(pr);
                 lookup = PrevDistance(d.y) < 0.0f ? 2u : 3u;
-                if (abs(PrevDistance(d.y) - expect) < 0.03f * expect + 0.1f)
+                // 0.5.186: a coarse stand-in (hit group 3: ground tiles, giant blocks) sits up to a metre or more off what the game
+                // draws, so the screen pixel never matched: an Akila puddle reflected the bare tile lit by our lamps (HDR 8.6 vs
+                // the game's 0.1), a bright "cylinder". For those, the real ground on screen near that distance is used.
+                const bool standIn = rq.CommittedInstanceContributionToHitGroupIndex() == 3u;
+                if (abs(PrevDistance(d.y) - expect) < (standIn ? 0.1f * expect + 2.0f : 0.03f * expect + 0.1f))
                 {
                     radiance = UnpackR11G11B10(d.x) / max(sf.e, 1e-6f);
                     // 0.5.75: learn this object's correction on 1 pixel in 16 per frame (rotating), and not from smoke-
@@ -902,7 +1053,10 @@ void TraceGlossy(uint2 q)
                             rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), sf.probe * ProbeAmbient,
                             1.0f / max(sf.e, 1e-6f), float2(sf.viewDist * pix, pix + 0.25f * alpha));
                         const float k = 0.02f / max(sf.e, 1e-6f);  // keeps the ratio sane on very dark points
-                        const float3 ratio = clamp((radiance + k) / (max(ours, 0.0f) + k), 0.25f, 8.0f);
+                        // 0.5.189: floor 1/64 (was 1/4). Bar probes (Cydonia): objects under a bar shaded 7.6-16 HDR by us (lamps at
+                        // hits are unshadowed) against 0.065 on screen; at 1/4 the off-screen colour stayed ~30x too bright, so the
+                        // glossy panels flickered between the two as hits went on and off screen.
+                        const float3 ratio = clamp((radiance + k) / (max(ours, 0.0f) + k), 1.0f / 64.0f, 8.0f);
                         LearnGlow(ReflGlowAddr(inst), inst, radiance, ours, k);  // 0.5.109
                         if (all(isfinite(ratio)))
                         {
@@ -946,7 +1100,7 @@ void TraceGlossy(uint2 q)
         {
             const float4 corr = asfloat(Rad.Load4(ShadeCacheAddr(rq.CommittedInstanceID())));
             if (corr.w > 0.5f && all(isfinite(corr)))
-                radiance *= clamp(corr.rgb, 0.25f, 8.0f);
+                radiance *= clamp(corr.rgb, 1.0f / 64.0f, 8.0f);  // 0.5.189: was 0.25
             radiance += GlowOf(ReflGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID());  // 0.5.109
         }
         // 0.5.32: an off-screen hit is lit only by the sun, the game's lamps and a weak ambient term, while the game's
@@ -959,6 +1113,17 @@ void TraceGlossy(uint2 q)
         // metalness, since they show nothing but their reflection.
         if (Flags & 1024u)
             radiance = max(radiance, sf.probe * saturate((sf.metal - 0.3f) / 0.4f));
+        // 0.5.193: and never brighter than 4x the game's probe in that direction (+ 0.05 HDR). Cydonia hangar: a ceiling made
+        // glossy by fReflectionGloss reflected an object 24 m away that our lamps lit to 2.6 HDR (0.035 without lamps; the
+        // game's probe 0.036), 70x the game: a bright spot on the ceiling. Only our own shading is capped: hits taken from
+        // the screen keep their real colour.
+        {
+            const float3 lw = float3(0.2126f, 0.7152f, 0.0722f);
+            const float cap = 4.0f * dot(sf.probe, lw) + 0.05f / max(sf.e, 1e-6f);
+            const float lum = dot(radiance, lw);
+            if (lum > cap)
+                radiance *= cap / lum;
+        }
         radiance *= SpecularOcclusion(sf.ndv, sf.ao, sf.rough);  // 0.2.29: was the plain AO
     }
     // 0.5.74: Numpad . dump of the crosshair pixel's reflection ray (after the image region: Size.x * Size.y * 48 + 1024):
@@ -983,6 +1148,20 @@ void TraceGlossy(uint2 q)
         Rad.Store3(db + 80, asuint(r));
         Rad.Store3(db + 96, asuint(sf.w));
         Rad.Store(db + 108, asuint(sf.rough));
+        // 0.5.195: the same ray against everything reflection rays leave out (mask 0xF6: glass, effects, glowing cards,
+        // phantoms, windows), player skipped: what is hidden from reflections along this ray. Neon: a floor reflected a
+        // screen straight through a big billboard standing in the way.
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> aq;
+        aq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xF6u, ray);
+        PROCEED_ALPHA_NOPLAYER(aq)
+        const bool ah = aq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        const uint aInst = ah ? aq.CommittedInstanceID() : 0xFFFFFFFFu;
+        const uint aLod = ah ? Lods.Load(aInst * 80) : 0u;
+        const uint aMat = (aLod >> 13) & 0x7FFFu;
+        const bool aStd = ah && (aLod & 0x1Fu) == 0u && aMat < MaterialCount;
+        Rad.Store4(db + 112, uint4(ah ? 1u : 0u, aInst, asuint(ah ? aq.CommittedRayT() : -1.0f), aLod));
+        Rad.Store4(db + 128, uint4(ah ? aq.CommittedInstanceContributionToHitGroupIndex() : 0u, ah && aq.CommittedTriangleFrontFace() ? 1u : 0u,
+            aStd ? Materials.Load(aMat * 288 + 108) : 0u, aStd ? Materials.Load(aMat * 288 + 16) : 0u));
     }
     // 0.5.72: reflection source view (Alt+Numpad 0): green = colour from last frame's image (on-screen hit), blue = no
     // hit (the game's probe). 0.5.73 splits the ray-traced case by reason: red = the hit was off screen last frame,
@@ -1066,9 +1245,14 @@ void Resolve(uint3 tid : SV_DispatchThreadID)
         cr.Direction = normalize(hn.xyz / hn.w);
         cr.TMin = 0.5f;
         cr.TMax = 1.0e5f;
-        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> cq;
-        cq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xEBu, cr);
-        cq.Proceed();
+        // 0.5.196: every instance mask, the player skipped (it stopped on the first-person weapon 0.6-1 m out, Neon probes).
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> cq;
+        cq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFFu, cr);
+        while (cq.Proceed())
+        {
+            if (cq.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && cq.CandidateInstanceContributionToHitGroupIndex() != 1u)
+                cq.CommitNonOpaqueTriangleHit();
+        }
         Rad.Store(d + 96, 0xFFFFFFFFu);
         if (cq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && MaterialCount != 0)
         {
@@ -1078,7 +1262,7 @@ void Resolve(uint3 tid : SV_DispatchThreadID)
             Rad.Store(d + 96, inst);
             Rad.Store(d + 100, bucket);
             Rad.Store(d + 104, asuint(cq.CommittedRayT()));
-            Rad.Store(d + 112, Lods.Load(inst * 80 + 4));
+            Rad.Store(d + 112, RecordMesh(inst));
             uint ts = 0xFFFFFFFFu;
             if ((bucket & 0x1Fu) == 0 && mat < MaterialCount)
             {
@@ -1112,7 +1296,10 @@ void Resolve(uint3 tid : SV_DispatchThreadID)
         sum += L * wt;
         wsum += wt;
     }
-    const float radius = BlurPx * sqrt(sf.rough) / float(TraceScale);
+    // 0.5.149: mixed raw mode (Flags bit 17): polished surfaces go to Ray Reconstruction unblurred (fading in over roughness
+    // 0.15..0.25, so there is no seam).
+    const float rawMix = (Flags & 131072u) ? 1.0f - smoothstep(0.08f, 0.15f, sf.rough) : 0.0f;  // 0.5.152: was 0.15..0.25
+    const float radius = BlurPx * sqrt(sf.rough) / float(TraceScale) * (1.0f - rawMix);
     if (radius >= 0.75f)
     {
         const int taps = sf.rough > 0.5f ? 20 : 12;  // 0.2.31: more taps on rough surfaces
@@ -1259,7 +1446,7 @@ float3 GeometricNormal(uint instance, uint prim, float3x4 o2w, float3 dir)
     float3 n = -dir;
     if (MaterialCount == 0)
         return n;
-    const uint meshB = Lods.Load(instance * 80 + 4) * 52;
+    const uint meshB = RecordMesh(instance) * 52;
     const uint posHandle = Meshes.Load(meshB + 0);
     if ((posHandle & 0x3FFFu) < 8)
         return n;
@@ -1602,6 +1789,12 @@ void Glass(uint3 tid : SV_DispatchThreadID)
         // 0.5.113: + the object's learned glow (video screens), from the main reflection pass's memory (Flags bit 20 = usable)
         if ((Flags & (1u << 20)) && rq.CommittedInstanceID() < kShadeCacheCap)
         {
+            // 0.5.190: + the object's learned brightness correction (main pass, 0.5.75), as the main reflections apply it.
+            // Cydonia glass railing: off-screen floor hits shaded ~10x brighter than the screen (lamps 4.3 HDR, unshadowed)
+            // made a bright "square" in the glass whose edge (the screen border, reflected) moved with the camera.
+            const float4 corr = asfloat(Rad.Load4(ShadeCacheAddr(rq.CommittedInstanceID())));
+            if (corr.w > 0.5f && all(isfinite(corr)))
+                radiance *= clamp(corr.rgb, 1.0f / 64.0f, 8.0f);
             const float3 glow = GlowOf(ReflGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID());
             radiance += glow;
             ringGlow = dot(glow * e, float3(0.3f, 0.59f, 0.11f));
@@ -1643,7 +1836,10 @@ void Glass(uint3 tid : SV_DispatchThreadID)
             }
         }
     }
-    radiance = min(radiance, 64.0f / e);
+    // 0.5.143: was 64x the exposure's white. Spaceport roof pane, camera still: on 1 frame in 10 the reflection ray grazed
+    // a light panel (instance 28174, emission ~43 HDR lum against ~0.35 for what it normally hits), so the glass flashed.
+    // 4x, as GI (0.4.6): lamps still read bright in windows, but a stray hit can't light up the whole pane.
+    radiance = min(radiance, 4.0f / e);
     ringValid = valid;
     ringLum = dot(radiance * e, float3(0.3f, 0.59f, 0.11f));
     if (rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ringBits |= 128u;
@@ -1764,6 +1960,7 @@ void GlassScoreUpdate(uint3 tid : SV_DispatchThreadID)
 #define GiMaxHistory  FadeEnd
 #define GiRadius      BlurPx            // spatial filter radius, trace cells
 #define GiScreenLight GlassRoughScale   // 0.3.3: scale of light taken from last frame's image (1 = physical; >1 can run away)
+#define GiGlowBoost MinWeight           // 0.5.144: extra scale for self-lit surfaces at GI hits (screens, signs; 1 = physical)
 uint GiGlowAddr(uint inst) { return GiPrevOffset + 512u + GlowSlot(inst) * 16u; }  // 0.5.109: glow memory after the camera rows
 // Flags: bit 6 (64) = history usable, bit 7 (128) = debug: show the GI light alone (grey surfaces),
 //        bit 8 (256) = PrevFrame (last frame's lit image) usable.
@@ -1948,8 +2145,12 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
         {
             rq.TraceRayInline(Scene, RAY_FLAG_NONE, kReflectMask, ray);  // 0.5.121
             PROCEED_ALPHA_NOPLAYER(rq)
-            if (tries < 3 && rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && rq.CommittedRayT() < selfGap &&
-                (!rq.CommittedTriangleFrontFace() || rq.CommittedInstanceID() == selfInst))
+            if (tries < 3 && rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT &&
+                ((rq.CommittedRayT() < selfGap && (!rq.CommittedTriangleFrontFace() || rq.CommittedInstanceID() == selfInst)) ||
+                 (!rq.CommittedTriangleFrontFace() && GiPassesBackFace(rq.CommittedInstanceID(), rq.CommittedInstanceContributionToHitGroupIndex())) ||  // 0.5.137
+                 // 0.5.188: a coarse stand-in (hit group 3) within 1.5 m is the stand-in's offset, not a real occluder (Cydonia:
+                 // 8 of 15 GI rays hit one 0.08-0.33 m above a floor).
+                 (rq.CommittedInstanceContributionToHitGroupIndex() == 3u && rq.CommittedRayT() < 1.5f)))
             {
                 ray.TMin = rq.CommittedRayT() + 0.01f;
                 continue;
@@ -1977,10 +2178,29 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
                         const uint2 pp = min(uint2(uvp * float2(Size)), Size - 1);
                         const uint2 d = PrevFrame.Load2((pp.y * Size.x + pp.x) * 8);
                         const float expect = length(pr);
-                        if (abs(asfloat(d.y) - expect) < 0.03f * expect + 0.1f)
+                        // 0.5.186: wider for coarse stand-ins (ground tiles, giant blocks), as for reflections.
+                        const bool standIn = rq.CommittedInstanceContributionToHitGroupIndex() == 3u;
+                        if (abs(asfloat(d.y) - expect) < (standIn ? 0.1f * expect + 2.0f : 0.03f * expect + 0.1f))
                         {
                             L = UnpackR11G11B10(d.x) / (e * max(GiStrength, 1e-3f)) * GiScreenLight;
                             onScreen = true;
+                            // 0.5.144: screens and lit signs spill more of their colour (tester: "screens should give off
+                            // stronger color"). Only the light the surface makes itself is boosted: its material emission,
+                            // or the glow learned for video screens. Lit walls stay physical, so light can't feed on itself.
+                            // Checked only for bright hits (over half the exposure's white), where a screen can be.
+                            if (GiGlowBoost > 1.0f && dot(L * e, float3(0.3f, 0.59f, 0.11f)) > 0.5f)
+                            {
+                                const uint gInst = rq.CommittedInstanceID();
+                                ShadeHit(ray.Origin, dir, rq.CommittedRayT(), gInst, rq.CommittedPrimitiveIndex(),
+                                    rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), gameL * GiBounce, 1.0f / e, float2(0.0f, 0.02f));
+                                float3 self = g_shEmission;
+                                // 0.5.145: learned glow only for the video-screen family (7). Any object brighter on screen than
+                                // our shading (a tree under spotlights we don't fully match) learns a "glow" too, and doubling
+                                // that made a tree in Jemison glow at night.
+                                if (gInst < kShadeCacheCap && GlowByPlace(gInst))
+                                    self += GlowOf(GiGlowAddr(gInst), gInst);
+                                L += min(self, L) * (GiGlowBoost - 1.0f);
+                            }
                             // 0.5.109: learn the hit object's glow on 1 cell in 16 per frame (rotating), not under smoke.
                             const uint inst = rq.CommittedInstanceID();
                             if (inst < kShadeCacheCap && asfloat(d.y) > 0.0f && LearnThisFrame(q))
@@ -2008,8 +2228,16 @@ void GiTrace(uint3 tid : SV_DispatchThreadID)
             {
                 L = ShadeHit(ray.Origin, dir, rq.CommittedRayT(), rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
                     rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), gameL * GiBounce, 1.0f / e, float2(0.0f, 0.02f));
+                float3 self = g_shEmission;  // 0.5.144
                 if (rq.CommittedInstanceID() < kShadeCacheCap)  // 0.5.109: the object's learned glow (video screens)
-                    L += GlowOf(GiGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID()) * GiScreenLight;
+                {
+                    const float3 glow = GlowOf(GiGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID());
+                    L += glow * GiScreenLight;
+                    if (GlowByPlace(rq.CommittedInstanceID()))  // 0.5.145: boost video screens' learned glow only
+                        self += glow;
+                }
+                if (GiGlowBoost > 1.0f)
+                    L += self * (GiGlowBoost - 1.0f);
             }
         }
         else
@@ -2273,9 +2501,17 @@ void ReflTemporal(uint3 tid : SV_DispatchThreadID)
                     if (nn > 0.0f)
                     {
                         const float3 mean = m1 / nn, sigma = sqrt(max(m2 / nn - mean * mean, 0.0f));
-                        hL = clamp(hL, mean - 2.5f * sigma, mean + 2.5f * sigma);
+                        // 0.5.147: tighter for mirror-like surfaces (1.5 sigma), which now keep more history (below)
+                        const float kSig = lerp(1.5f, 2.5f, saturate(rough * 2.5f));
+                        hL = clamp(hL, mean - kSig * sigma, mean + kSig * sigma);
                     }
-                    const float a = lerp(0.5f, 0.08f, saturate(rough * 2.5f));  // weight of this frame
+                    // weight of this frame. 0.5.147: mirror end 0.5 -> 0.25. Polished gold and similar metals (roughness ~0.07)
+                    // kept only ~2 frames of history, so per-frame noise (lamp shadow samples at the hit, pixels switching
+                    // between the screen's colour and our shading) showed almost raw: "very noisy" gold trim.
+                    float a = lerp(0.25f, 0.08f, saturate(rough * 2.5f));
+                    // 0.5.149: mixed raw mode: polished surfaces keep no history of ours (RR accumulates them itself)
+                    if (Flags & 131072u)
+                        a = lerp(a, 1.0f, 1.0f - smoothstep(0.08f, 0.15f, rough));  // 0.5.152: was 0.15..0.25
                     L = lerp(hL, L, a);
                 }
             }

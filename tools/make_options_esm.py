@@ -34,7 +34,7 @@ IDS = {
     "SFRT_RTQuality": 0x01000809,
 }
 QUALITY_LEVELS = ["Low", "Medium", "High", "Ultra"]
-QUALITY_DEFAULT = 3  # High
+QUALITY_DEFAULT = 4  # Ultra (0.5.157)
 
 
 def zstr(s):

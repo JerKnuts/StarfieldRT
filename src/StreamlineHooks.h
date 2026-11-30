@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 // 0.4.11: Streamline (sl.interposer.dll) hooks on Starfield.exe's import table. Step 1 toward DLSS Ray Reconstruction:
 // log only, every call is passed through unchanged.
 
@@ -8,6 +9,8 @@ namespace rt
     // 0.5.0: rayReconstruction = load DLSS-RR and run it in place of DLSS-SR once its inputs are ready.
     void InstallStreamlineLogging(bool rayReconstruction);
     bool RayReconstructionWanted();
+    // 0.5.156: why RR was switched off at start-up (wrong or mixed Streamline files), or empty.
+    const std::string& RayReconstructionBlockedReason();
     // 0.5.13: pause Ray Reconstruction live (the game's DLSS-SR runs instead). Returns true when now paused.
     bool ToggleRrPaused();
     void SetRrPaused(bool paused);  // 0.5.28: baseline off = paused

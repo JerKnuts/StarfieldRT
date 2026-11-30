@@ -18,6 +18,19 @@ uint LoadU16(ByteAddressBuffer b, uint byteAddr)
 }
 #endif
 
+// 0.5.182: the mesh our TLAS uses for a record. Vegetation (material family 3, LOD entry 0 dword 0 bits 0..4) uses LOD
+// entry 1: entry 0 switches between the full mesh and entry 1's as the game streams detail in and out (probes under
+// a tree: 1404 <-> 658 triangles as the player moved), and our tree shadows popped where the game's never do. Entry 1
+// stayed the same in every probe. Everything else uses entry 0. Every lookup of a hit's triangles must use this.
+// 0.5.184: RT_RIGID_LOD1 (defined by the including shader from its constants) = every rigid object uses entry 1. The
+// 0.5.183 census: within 150 m the game switched entry 0 on 1,500-2,900 family-0 objects per 600 frames, and each switch
+// can change a shadow. Entry 1 doesn't switch. Alt+Numpad 1 toggles it (BuildInstances AlphaTest bit 2).
+uint RecordMesh(uint instance)
+{
+    const uint lb = instance * 80;
+    return ((Lods.Load(lb) & 0x1Fu) == 3u || RT_RIGID_LOD1 != 0u) ? Lods.Load(lb + 24) : Lods.Load(lb + 4);
+}
+
 struct AlphaMaterial
 {
     uint  tex;            // opacity texture heap index
@@ -67,7 +80,7 @@ float AlphaValue(uint instance, uint prim, float2 bary, out AlphaMaterial m, out
     uvOut = 0;
     if (!LoadAlphaMaterial(instance, m))
         return -1.0f;
-    const uint meshB = Lods.Load(instance * 80 + 4) * 52;
+    const uint meshB = RecordMesh(instance) * 52;
     const uint uvHandle = Meshes.Load(meshB + (m.uvSet == 0 ? 4 : 8));
     if ((uvHandle & 0x3FFFu) < 8)
         return -1.0f;  // no UV stream

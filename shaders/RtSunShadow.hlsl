@@ -56,6 +56,7 @@ cbuffer Params : register(b2)
                           // 0.2.2: bits 16..19 = soft trace scale (2 = one sample per 2x2 pixels)
 };
 
+#define RT_RIGID_LOD1 ((AlphaFlags >> 9) & 1u)  // 0.5.184
 #include "AlphaTest.hlsli"
 
 // 0.5.106: fade-in after a load (SoftFlags bits 20..27, 255 = done). Until it is done the game's sun cascades still draw,
@@ -84,21 +85,37 @@ float3 SunDirectionWorld()
 // view distance (13 cm at 13 m), so a ray started at the depth point can begin just inside the
 // surface and hit its own back face. Trace the camera ray first; if it hits near the depth distance,
 // start just in front of that hit. Otherwise (surface not in the TLAS) fall back to the depth point.
+// 0.5.179: the object the start point lies inside (a coarse distance shell the game doesn't draw up close, standing in
+// front of the real wall), or 0xFFFFFFFF. Set by ShadowRayOrigin, read by TraceSun: a ray leaving it hits its back
+// face, at any distance, and that never counts as a shadow. RT08: a 16 m shell 9-20 cm in front of a wall panel.
+static uint g_shellInst = 0xFFFFFFFFu;
+
 float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fromTlas)
 {
+    g_shellInst = 0xFFFFFFFFu;
     const float3 cam = PerSceneRows[0].xyz;
     const float3 dir = posRel / viewDist;
+    // 0.5.176: search only around the depth distance, and skip plain glass (mask 0x02: the game doesn't write it to depth).
+    // RT08: the glass along an arch stands in front of a wall panel. The camera ray stopped on it, the start point fell
+    // back to the depth point (about 1% deeper than our copy of the panel: 12 cm at 18 m), and the lattice shadow on the
+    // panel was taken as if the panel were set back. As the camera moved, the glass edge slid across the panel and the
+    // shadow lines jumped there. Anything clearly in front of what the game shows is not the surface we want anyway.
+    const float tol = max(0.15f, viewDist * 0.05f);
+    // 0.5.177: SoftFlags bit 28 (Alt+Numpad 3) = start at the depth point (the surface the game drew). RT08: our copy of a
+    // wall panel switched between a 320- and a 626-triangle mesh as the game swapped its detail level, its surface 19 or
+    // 9 cm in front of the drawn one, and the lattice shadow sampled on it jumped. A start inside our copy leaves
+    // through a back face, which TraceSun passes within the self-gap.
     RayDesc primary;
     primary.Origin = cam;
     primary.Direction = dir;
-    primary.TMin = 0.0f;
+    primary.TMin = max(viewDist - tol, 0.0f);
     primary.TMax = viewDist * 1.1f + 1.0f;
     // 0.5.56: the camera ray runs the alpha test too. Forced opaque, it stopped on the see-through parts of leaf and
     // vine cards hanging in front of a wall (up to 5% of the view distance in front of it), and the sun ray then
     // started from the card: tree shadows on walls swelled and shrank as the camera moved, since which pixels hit a
     // card changed every frame. Characters' own copies and the first-person body are skipped here as well.
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> pq;
-    pq.TraceRayInline(Scene, (AlphaFlags & 1u) ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE, kSolidMask, primary);
+    pq.TraceRayInline(Scene, (AlphaFlags & 1u) ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE, 0x01u, primary);  // 0.5.176: no plain glass
     uint cands = 0;
     while (pq.Proceed())
     {
@@ -117,7 +134,15 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
     if (pq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         const float t = pq.CommittedRayT();
-        if (abs(t - viewDist) < max(0.15f, viewDist * 0.05f))
+        // 0.5.179: hit clearly in front of the depth point: the depth point is inside this object.
+        if (t < viewDist - (0.02f + viewDist * 0.002f))
+            g_shellInst = pq.CommittedInstanceID();
+        if (SoftFlags & (1u << 28))
+        {
+            fromTlas = false;  // 0.5.177: start at the depth point (default since 0.5.178)
+            return cam + posRel + toSun * (BiasBase + viewDist * BiasPerUnit);
+        }
+        if (abs(t - viewDist) < tol)
         {
             fromTlas = true;
             return cam + dir * (t - 0.01f - t * 0.0005f) + toSun * 0.02f;
@@ -134,7 +159,8 @@ float InterleavedGradientNoise(float2 p)
 }
 
 // Traces one shadow ray toward `dir`; returns true if blocked, with the blocker distance in `hitT`.
-bool TraceSunOnce(RayDesc ray, out float hitT, out bool frontFace, out bool giant);
+bool TraceSunOnce(RayDesc ray, out float hitT, out bool frontFace, out bool giant, out uint inst);
+bool TraceSunNearest(RayDesc ray, out float hitT, out bool frontFace, out bool giant, out uint inst);
 
 // 0.5.55: a back-face hit within selfGap of the start is passed through (up to twice), as reflections (0.5.33), GI
 // (0.5.46) and lamp shadows (0.5.45) do. Far buildings are drawn with a simpler level-of-detail mesh than our RT copy
@@ -148,19 +174,64 @@ bool TraceSun(float3 origin, float3 dir, float selfGap, out float hitT)
     ray.TMin = 0.0f;
     ray.TMax = MaxDistance;
     bool front, giant;
-    [loop] for (uint tries = 0; tries < 3; ++tries)
+    uint inst;
+    // 0.5.173: the first trace accepts ANY hit, not the nearest. When that hit is one to pass (a giant block's back
+    // face, or a self-hit), restarting past it skipped whatever lay between: RT03, under the spaceport roof (24 m up),
+    // the first hit was sometimes a distant-detail block's back face far beyond it, so the roof was skipped and the
+    // floor went lit. Which hit comes first depends on the TLAS layout, which changes every frame (instances are
+    // packed in GPU order), so the shadow flipped for seconds at a time. After the first pass-through hit, trace
+    // again from the start for the nearest hit, and step through hits in order from there.
+    bool nearest = false;
+    [loop] for (uint tries = 0; tries < 4; ++tries)
     {
-        if (!TraceSunOnce(ray, hitT, front, giant))
+        const bool hit = nearest ? TraceSunNearest(ray, hitT, front, giant, inst) : TraceSunOnce(ray, hitT, front, giant, inst);
+        if (!hit)
             return false;
         // 0.5.132: a back face of a giant object (hit group 3: distant-detail blocks) never blocks, wherever it is.
-        if (front || (hitT >= selfGap && !giant) || tries == 2)
+        // 0.5.179: nor does a back face of the shell the ray starts inside.
+        if (front || (hitT >= selfGap && !giant && inst != g_shellInst) || tries == 3)
             return true;
+        if (!nearest)
+        {
+            nearest = true;  // same ray again, nearest hit first
+            continue;
+        }
         ray.TMin = hitT + 0.01f;
     }
     return true;
 }
 
-bool TraceSunOnce(RayDesc ray, out float hitT, out bool frontFace, out bool giant)
+// 0.5.173: TraceSunOnce, but the committed hit is the nearest one (no ACCEPT_FIRST_HIT).
+bool TraceSunNearest(RayDesc ray, out float hitT, out bool frontFace, out bool giant, out uint inst)
+{
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(Scene, (AlphaFlags & 1u) ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE, kSolidMask, ray);
+    uint candidates = 0;
+    while (q.Proceed())
+    {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+            continue;
+        if (q.CandidateInstanceContributionToHitGroupIndex() == 1u)
+            continue;
+        if (q.CandidateInstanceContributionToHitGroupIndex() == 2u && q.CandidateTriangleRayT() <= 0.2f)
+            continue;
+        if (++candidates > 64)
+        {
+            q.CommitNonOpaqueTriangleHit();  // over the cap: counts as blocked here
+            q.Abort();
+        }
+        else if (AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            q.CommitNonOpaqueTriangleHit();
+    }
+    const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    hitT = hit ? q.CommittedRayT() : 0.0f;
+    frontFace = hit && q.CommittedTriangleFrontFace();
+    giant = hit && q.CommittedInstanceContributionToHitGroupIndex() == 3u;
+    inst = hit ? q.CommittedInstanceID() : 0xFFFFFFFFu;
+    return hit;
+}
+
+bool TraceSunOnce(RayDesc ray, out float hitT, out bool frontFace, out bool giant, out uint inst)
 {
     // 0.1.23: opaque geometry commits automatically; alpha-tested instances (FORCE_NON_OPAQUE in the TLAS)
     // come back as candidates and are committed only where their opacity texture is solid.
@@ -192,6 +263,7 @@ bool TraceSunOnce(RayDesc ray, out float hitT, out bool frontFace, out bool gian
     hitT = hit ? q.CommittedRayT() : 0.0f;
     frontFace = hit && q.CommittedTriangleFrontFace();
     giant = hit && q.CommittedInstanceContributionToHitGroupIndex() == 3u;  // 0.5.132
+    inst = hit ? q.CommittedInstanceID() : 0xFFFFFFFFu;
     return hit;
 }
 
@@ -200,7 +272,20 @@ bool TraceSunOnce(RayDesc ray, out float hitT, out bool frontFace, out bool gian
 // phantom sample. One hit where the game shows it is a visible sample, which clears the object's count and bit. 16
 // phantom samples in a row set the bit. Phantoms seen in probes: a settling 2-part object beside a Jemison bin (shadowed
 // the floor), a glass-flagged 4 m object over the MAST floor.
-void PhantomSample(uint2 q, float3 posRel, float viewDist)
+// 0.5.140: distance to what the game shows at a full-resolution pixel (0 = sky).
+float ViewDistAt(int2 px, uint2 size, uint2 depthSize)
+{
+    px = clamp(px, int2(0, 0), int2(size) - 1);
+    const float2 uv = (float2(px) + 0.5f) / float2(size);
+    const float d = Depth[min(uint2(uv * float2(depthSize)), depthSize - 1)];
+    if (d <= 0.0f)
+        return 1.0e9f;
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float4 h = ndc.x * PerSceneRows[13] + ndc.y * PerSceneRows[14] + d * PerSceneRows[15] + PerSceneRows[16];
+    return length(h.xyz / h.w);
+}
+
+void PhantomSample(uint2 q, uint2 p, uint2 size, uint2 depthSize, float3 posRel, float viewDist)
 {
     if (!(AlphaFlags & 256u) || viewDist > 120.0f || (((q.x & 3u) | ((q.y & 3u) << 2)) != (Frame & 15u)))
         return;
@@ -234,16 +319,37 @@ void PhantomSample(uint2 q, float3 posRel, float viewDist)
         return;  // characters and the player: their copies lag the game's pose
     const float t = dq.CommittedRayT();
     const uint word = (inst >> 5) * 4u, bit = 1u << (inst & 31u), ca = 65536u + inst * 4u;
+    // 0.5.139: hysteresis. A phantom sample adds 1 (up to 32), a visible one takes 2 off; the bit sets at 16 and clears
+    // only at 0. Was: one visible sample reset everything. Roof glass panes over the New Atlantis spaceport (family 13,
+    // 16 triangles, not tagged as glass) are seen through almost everywhere (phantom), but where a pane lies on its frame
+    // a camera ray hits it at the drawn depth (visible): the bit flipped every few frames and moonlight through the roof
+    // flashed on and off on the wall below. An object stays a phantom while over 2/3 of its samples are phantom.
     if (abs(t - viewDist) < max(0.15f, viewDist * 0.05f))
     {
-        Phantom.Store(ca, 0u);
-        Phantom.InterlockedAnd(word, ~bit);
+        uint prev;
+        Phantom.InterlockedAdd(ca, 0xFFFFFFFEu, prev);  // -2
+        if (prev <= 2u || prev >= 0x80000000u)
+        {
+            Phantom.Store(ca, 0u);
+            Phantom.InterlockedAnd(word, ~bit);
+        }
     }
     else if (t < viewDist * 0.9f - 0.25f)
     {
+        // 0.5.140: only if no pixel within 3 px shows a surface that near. Thin roof beams 30 m away are a pixel or two
+        // wide: a camera ray clips our copy of a beam while the game's (jittered) depth at that pixel shows the background
+        // behind it. Those edge samples outnumbered the exact hits, and with 0.5.139's hysteresis the beams were marked as
+        // not drawn: the roof lattice's shadow vanished from the wall once you moved. A glass pane's inside has no near
+        // neighbour and still counts.
+        const int o[4][2] = { { 3, 0 }, { -3, 0 }, { 0, 3 }, { 0, -3 } };
+        [unroll] for (uint k = 0; k < 4; ++k)
+            if (ViewDistAt(int2(p) + int2(o[k][0], o[k][1]), size, depthSize) < (t + max(0.15f, t * 0.05f)) / 0.9f + 0.25f)
+                return;
         uint prev;
         Phantom.InterlockedAdd(ca, 1u, prev);
-        if (prev + 1u >= 16u)
+        if (prev >= 32u && prev < 0x80000000u)
+            Phantom.InterlockedAdd(ca, 0xFFFFFFFFu);  // cap at 32
+        if (prev + 1u >= 16u && prev < 0x80000000u)
             Phantom.InterlockedOr(word, bit);
     }
 }
@@ -315,7 +421,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    PhantomSample(q, posRel, viewDist);  // 0.5.134
+    PhantomSample(q, p, size, depthSize, posRel, viewDist);  // 0.5.134
     const float3 toSun = SunDirectionWorld();
     bool fromTlas;
     const float3 origin = ShadowRayOrigin(posRel, viewDist, toSun, fromTlas);

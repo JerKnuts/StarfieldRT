@@ -2,6 +2,538 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.5.199 - 2026-11-29
+
+Fix for a noisy ceiling and crazy floor shadows in The Eye.
+
+- **Confirmed in game:** 0.5.198 made the rug look much better.
+- **Found with three probes:** an invisible box around the room (material family 12, built-in material 17, 8 m, 1,496 triangles). Every reflection ray, from the floor and the ceiling, hit it 0.2-0.4 m away, so reflections showed its shading instead of the room: the noise. It also blocked the sun 0.26 m above the floor: the blotchy shadows.
+- **Fix:** family 12 objects with built-in materials 1-31 (was 1-15) are now treated as invisible effect objects, skipped by shadows, reflections and GI. Family 12's real screens use content materials and are unaffected.
+- Check in game: The Eye's ceiling should be calm and the floor free of blotchy shadows. If blotches remain, compare with Numpad 3 (the game's shadows) and probe again.
+
+## 0.5.198 - 2026-11-29
+
+Rugs, fabric and other rough surfaces no longer get a reflective sheen.
+
+- **Confirmed in game:** 0.5.197 fixed the character shadow blobs.
+- **Found with a probe:** a dark rug has roughness 0.49, but the reflection boosts (`fReflectionGloss` 0.55 and `fReflectionStrength` 1.3, raised on 2026-11-28 for more reflections) made it a semi-gloss 0.27. It is nearly black, so even a faint reflection showed as a sheen.
+- **Fix:** both boosts now fade out on rough surfaces: full boost below roughness 0.3, none above 0.5. Polished floors look as before; carpets, fabric, plaster and raw concrete keep their own roughness.
+- Check in game: the rug should look matte. Polished floors and glossy panels should still reflect as before.
+
+## 0.5.197 - 2026-11-29
+
+Fix for character shadows "freaking out": dark smeared blobs that appear and vanish on empty floors.
+
+- **Found:** a recording and probes of a blob on a floor (owner: "when character shadows freak out this is what it looks like"), and the `[chars]` lines from 0.5.185. In a busy area, 200-480 characters were near the player, all 128 shadow-copy slots were in use every frame, and characters' meshes switched under their copies **1,200-13,900 times per 600 frames**: the game swapping their detail level, as it does for objects (0.5.184). The plugin reads the list of nearby characters back from the GPU 3 frames late, so after a switch it posed the old mesh with the new frame's skeleton: the vertices flew apart, and the garbled copy cast blobs. The ray passes also looked up characters' level-1 mesh (since 0.5.184) while their copy used level 0, which scrambled hair cutouts and colours.
+- **Fix:** with stable detail on (the default; Alt+Numpad 1 toggles), character shadow copies use detail level 1 too, which doesn't switch.
+- Check in game: busy places (Neon, a city crowd). No blobs on empty floors; characters still cast normal shadows. The `[chars]` lines should show far fewer "mesh changes".
+
+## 0.5.196 - 2026-11-29
+
+Diagnostic: the reflection probe's crosshair ray now sees every object and skips the player.
+
+- **0.5.195 result (Neon floor probe):** nothing hidden from reflections lies in front of what the reflection shows. The ray hits a yellow screen (instance 40222) 4.6 m away; the only hidden object is its glass cover, 1 cm behind it. So either the billboard isn't in the RT scene (or has a gap there), or the reflection is right and that screen is visible from the floor around the billboard's edge.
+- The crosshair ray in the `[R]` dump stopped on the player's weapon and ignored some masks. It now uses every mask and skips the player, so a probe aimed at the billboard shows whether the RT scene has it.
+- Check in game: aim at the billboard itself and press Numpad .; the `[R] crosshair ray` line names what is there and how far.
+
+## 0.5.195 - 2026-11-29
+
+Diagnostic for reflections that show things through an object that should block them (a Neon billboard).
+
+- **0.5.194 result:** the 50% lamps and the reflection cap look fine for now (to be tuned later).
+- **Found with a probe:** a Neon floor reflects a family 7 screen 4.1 m away straight through a big billboard standing in between, so the billboard is left out of reflection rays. A probe aimed at the billboard didn't identify it: the debug crosshair ray stopped on the player's weapon, and the main probe doesn't run where there's no sun pass.
+- **New:** the reflection probe (Numpad .) now also traces the crosshair's reflection ray against everything reflections leave out, and logs the nearest such object, its material family, its material's flags and whether it sits in front of what the reflection shows.
+- Check in game: aim at the floor spot whose reflection shows the screen through the billboard and press Numpad . once.
+
+## 0.5.194 - 2026-11-29
+
+- `fReflectionLocalLightScale` default 0.25 -> **0.5** (owner: at 25% some scenes were too dark with fewer reflections). Numpad 5 still steps it live.
+- 0.5.193's cap on our own reflection shading (4x the game's probe) stays; it wasn't tested in game yet.
+- Check in game: the Cydonia hangar and a few bright places. If reflections still look too dim somewhere, say whether Numpad 5 at 100% brings them back (then it's the lamps) or not (then it's the cap).
+
+## 0.5.193 - 2026-11-29
+
+Reflections no longer over-light dark rooms (Cydonia hangar).
+
+- **0.5.192 result:** the owner picked 25% for the game's lamps at reflection hits; much better, but one bright spot on the ceiling stayed.
+- **Found with two ceiling probes (lamps on and off):** the ceiling (roughness 0.28, made glossier by `fReflectionGloss`) reflects an object 24 m away that the screen can't supply. Our shading lit it to 2.6 with lamps and 0.035 without; the game's own reflection probe sees 0.036 there.
+- **Changes:**
+  - `fReflectionLocalLightScale` default 1.0 -> 0.25 (the lamps at reflection, GI and glass hits). Numpad 5 steps it live (100% / 50% / 25% / off).
+  - Reflection colours from our own shading are capped at 4x the game's probe in that direction (plus a small floor). Reflections taken from the screen keep their real colour.
+- Check in game: the hangar ceiling spot should be gone. Bright places (Neon, city streets at night) should still show lamp highlights in reflections; say if they look dull now.
+
+## 0.5.192 - 2026-11-29
+
+Numpad 5 now steps the game's lamps at reflection hits instead of switching them on/off.
+
+- **0.5.191 result:** the Cydonia hangar is still too bright with lamps at reflection hits on, and looks right with them off, but then reflections lose too much.
+- **Numpad 5** now cycles their brightness: 100% -> 50% -> 25% -> off -> 100%. The on-screen message shows the matching `fReflectionLocalLightScale` value. It also applies to GI and glass hits.
+- Check in game: in the hangar and one or two other places, find the step that looks best and say which; it becomes the default.
+
+## 0.5.191 - 2026-11-29
+
+Fix for rooms that RT made much brighter than the game (a Cydonia hangar), and the cause behind several recent reflection bugs.
+
+- **Confirmed in game:** 0.5.190's glass railing looks better.
+- **Found:** in a dark, atmospheric hangar, RT lit everything up. Of the live toggles, only Numpad 5 (the game's lamps at reflection and GI hits) brought the dark look back. Lamps lit every point seen in a reflection with no shadow test (`iHitLampShadowRays=0`), as if walls, ceilings and fixtures weren't there. GI hits already had 2 shadow rays. The same over-lit shading caused the bar-front blotches (0.5.189) and the glass square (0.5.190).
+- **Fix:** points seen in reflections now test their 2 strongest lamps for shadows (`iHitLampShadowRays` default 0 -> 2). As on screen, only lamps the game itself shadows get a test (fill lamps the game leaves unshadowed often sit inside their fixtures), and the coarse stand-ins never block them. GI hits use the same rules.
+- Costs a little GPU time in reflections. The ini's `iHitLampShadowRays` sets it (0 = the old behaviour).
+- Check in game: the Cydonia hangar should keep its dark mood with RT on, close to RT off. Compare reflections there with Numpad 5. Note any change in frame rate.
+
+## 0.5.190 - 2026-11-29
+
+Fix for a bright "square" in a glass railing that moved with the camera (Cydonia).
+
+- **Confirmed in game:** 0.5.188 fixed the Cydonia floor line, and 0.5.189 made the bar front look a little better.
+- **Found with glass probes:** the railing glass reflects the floor. Where the reflected floor is on screen, the glass uses the game's own image of it (brightness about 0.3); where it's off screen, our own shading, which put the lamps at 4.3 for the same floor: about 10 times brighter. The border between the two is the edge of your screen, reflected in the glass, so it moved with the camera. The main reflections already correct our shading with each object's brightness learned from the screen; the glass pass didn't use that correction.
+- **Fix:** the glass pass applies the same learned correction.
+- Check in game: the Cydonia railing glass should show no bright square. Other windows should look the same or calmer.
+
+## 0.5.189 - 2026-11-29
+
+Fix for blotchy, dotted reflections and shifting dark patches on a glossy bar front (Cydonia).
+
+- **Found with three probes:** the bar's panels reflect objects below it, 0.8-1.2 m away. When those are on screen, the reflection uses the game's own image of them (about 0.065 brightness). When they're off screen, it uses our own shading, which made them 7.6-16: about 100-200 times too bright, probably lamps lighting them with no shadow (lamps at reflection hits aren't shadow-tested by default). Reflections already learn each object's real brightness from the screen and correct our shading with it, but the correction could only darken to 1/4, so off-screen hits still came out about 30 times too bright. As the camera moved, pixels switched between the two: a dotted, blotchy pattern and dark patches that moved with the camera.
+- **Fix:** the learned correction can now darken down to 1/64 (and still brighten up to 8x), so off-screen hits come out close to what the screen shows.
+- Check in game: the Cydonia bar front should show calm reflections that move smoothly with the camera, without dots or jumping blotches. Also glance at other glossy surfaces for anything that now looks too dark.
+
+## 0.5.188 - 2026-11-29
+
+Fix for a long curved shadow line on a Cydonia floor.
+
+- **Confirmed in game:** 0.5.186 and 0.5.187 fixed the Akila path shadow and the puddle "cylinder".
+- **Found with two lamp probes in Cydonia:** the brightest spotlight on the spot was blocked 0.17-0.40 m above the floor by a giant object (over 150 m across, material family 6), most likely the coarse stand-in for the city's rock. Its surface runs just above the floor there, so the lamp's light was cut along a curved line. 8 of 15 GI rays from the same spot hit it too, 0.08-0.33 m up.
+- **Fix:** coarse stand-ins (giant blocks and, since 0.5.186, ground tiles) never block lamp light, and GI rays ignore them within 1.5 m of the surface, where they sit up to a metre off the real geometry. The sun keeps its rule (only their undersides pass), so distant skylines and hills still cast shadows.
+- Also recorded: a GPU hang right after a screenshot on 0.5.187, with the same signature as earlier DLSS Frame Generation hangs at a DLSS mode switch. Not reproduced yet.
+- Check in game: the curved line on the Cydonia floor should be gone. Lamps should still cast normal shadows from furniture and walls.
+
+## 0.5.187 - 2026-11-29
+
+Fix for the bright "cylinder" in an Akila puddle.
+
+- **Cause:** the puddle's reflection ray hit a coarse ground tile that sits about a metre above the real ground. Reflections reuse the game's own image for anything visible on screen, but only when the distances match within 3% + 10 cm, and a tile a metre off never matches. So the bare tile was shaded instead, lit by our orange lamps about 85 times brighter than the game's reflection there.
+- **Fix:** for coarse stand-ins (ground tiles and giant distant blocks), the screen match allows 10% + 2 m, so the puddle shows the real bank from the game's image. GI uses the same rule. Reflections of ground that isn't on screen still use our shading of the tile.
+- Check in game: the Akila puddle should show the real ground, not a smooth bright shape. Other reflections should look the same as before.
+
+## 0.5.186 - 2026-11-29
+
+Fix for big angular shadows on outdoor ground (Akila).
+
+- **Found with two probes in Akila:** the ground in our RT scene comes from coarse 16 m (or 32 m) tiles of 288 triangles. The detailed ground the game draws isn't in the scene at all: no object matches it. These tiles sit up to about 1.3 m above or below the real ground. On one path, a tile floated about a metre above it, and the sun ray from the path left the tile through its underside 1.4 m up: a big angular shadow where none should be.
+- **Fix:** ground tiles (recognized by their exact grid: 288 triangles, 146 vertices, unrotated) are treated like the giant distant blocks: their undersides never block sunlight or lamp light. Their tops still do, so hills still shadow the land behind them.
+- **Not fixed yet:** puddles still reflect these coarse tiles, which is the bright "cylinder" in the Akila puddle. That needs a different fix.
+- Check in game: the angular shadow on the Akila path should be gone. Hills should still cast shadows at sunset.
+
+## 0.5.185 - 2026-11-29
+
+Diagnostic build for character shadows that glitch for a moment (too quick to probe).
+
+- **Confirmed in game:** 0.5.184's stable detail made flickering and pop-ins clearly better, though not completely gone.
+- Characters get their RT shadow from a "shadow copy": each frame the plugin re-poses the nearest characters (up to the slot limit) for the RT scene. The plugin now records every change to those copies: a character getting one, a copy handed to another character, a copy dropped, the character's mesh changing, an unusable mesh, a failed allocation, and characters beyond the slot limit going without one.
+- **Alt+Numpad . (mark):** when you see a character's shadow glitch, press it, even a second or two late. The last 8 seconds of those events, plus the current copies, go to the log as `[mark]` lines.
+- `[chars]` lines every 600 frames summarize the same events.
+- Check in game: walk around characters in busy places; press Alt+Numpad . after each glitch you see.
+
+## 0.5.184 - 2026-11-29
+
+Stable scene detail: shadows, reflections and GI no longer pop when the game swaps an object's detail level.
+
+- **Found with the 0.5.183 census** (a few minutes through busy places): within 150 m the game switched the detail level of 1,500-2,900 buildings, walls and props (material family 0) every 600 frames, plus hundreds of plants, screens and signs and a few dozen windows. Our RT scene followed every switch, and each one can change a shadow's shape. The detail level the game falls back to (level 1) never switches.
+- **Change:** every rigid object now uses detail level 1 in the RT scene (0.5.182 did this for plants only). One rule for the whole scene instead of chasing objects one by one.
+- **Alt+Numpad 1** switches back to the game's current detail level, to compare. The on-screen message says which is active.
+- The trade-off: nearby objects in RT reflections and GI are somewhat simpler. Shadows should no longer pop.
+- Check in game: walk through the RT03, RT07 and RT08 spots and a busy street. Shadows should hold still. Compare a few close-up reflections with Alt+Numpad 1 for lost detail. Characters are unchanged.
+
+## 0.5.183 - 2026-11-29
+
+Diagnostic build: a census of objects that swap detail level, to fix them by group instead of one at a time.
+
+- **Confirmed in game:** 0.5.182 stopped the tree's shadow from popping. Many other objects still pop.
+- New `[lodswap]` lines, one every 600 frames (about 10-20 s): for objects within 150 m of the camera, per material family, how many times the game switched the mesh our RT scene uses: **down** (to a simpler stand-in), **up** (back to full detail) and **reloaded** (the same level loaded into a new slot, which also makes our copy blink while its BLAS is rebuilt). Characters aren't counted.
+- Check in game: walk for a few minutes through busy places (a city street, the spaceport, a forest or plants). No visible change.
+
+## 0.5.182 - 2026-11-29
+
+Tree shadows no longer pop as you move.
+
+- **Found:** with the game's own shadows (Numpad 3) the tree shadows hold still; with RT they pop as you walk, with soft shadows off too and with either ray start. Probes under a tree showed why: the game keeps four detail levels per object, and level 0, which our RT scene used, switches between the full tree (1404 triangles) and the level-1 mesh (658 triangles) as the game streams detail in and out. Level 1 itself never changed.
+- **Fix:** vegetation (leaves and plants, material family 3) now uses detail level 1 everywhere in the RT scene: shadows, lamps, reflections, GI, glass and the probe. Every shader works this out from the record itself, so no new GPU buffers or bindings (0.5.180's mistake).
+- Trees in reflections and GI are a little simpler (about half the triangles); from a distance that's hard to see. Trunks and branches use a different material family and are unchanged: if they still pop, they can get the same treatment.
+- Check in game: tree shadows should hold still while you walk. Leaves in shadows and reflections should still look like leaves (no solid blocks or missing cards).
+
+## 0.5.181 - 2026-11-29
+
+- **Reverted 0.5.180.** It switched off RT reflections, GI, lamps and thin glass: the shared reflection root signature failed to build ("reflection root signature failed" in the log). It was already at D3D12's 64-DWORD limit (27 root constants plus 18 root buffers), and 0.5.180 added one more buffer. The tree shadows also still shifted with it, so keeping the full-detail mesh wasn't the whole answer. Everything is back to 0.5.179.
+- Next for the tree shadows: compare with soft shadows off (Numpad /). The soft sun shadows aim their rays with a per-pixel pattern tied to the screen, which slides across fine leaf shadows as the camera moves.
+
+## 0.5.180 - 2026-11-29
+
+Tree shadows (and other objects) no longer change shape as you move.
+
+- **Found with probes under a tree:** the tree's sun shadow came from the same tree every time, but its mesh switched between the full 1404-triangle tree and its 658-triangle level-1 version. The game keeps four detail levels per object, and while the full-detail mesh is streamed out (or not selected), it points level 0, the one our RT scene uses, at a lower level. Our copy followed, so the leaves, and the shadow, changed with the player's position. RT08's panel switching between 320 and 626 triangles was very likely the same thing.
+- **Fix:** the scene build now remembers each object's last full-detail mesh and keeps using it while the game falls back to a lower level, as long as our ray-tracing copy of it still exists and the game's record still holds that same mesh (checked with a fingerprint, since mesh slots get reused). Every ray pass (shadows, lamps, reflections, GI, glass, the probe) reads the same choice, so leaf alpha and reflection colours match the shape the rays hit.
+- New 8 MB GPU buffer for this. Three root signatures gained one entry: check the log for "pipeline unavailable" or "root signature" warnings.
+- Check in game: tree shadows should hold their shape while you walk. Also check that leaves in reflections and leaf shadows still look right (no blocky or missing leaves), and RT08's panel.
+
+## 0.5.179 - 2026-11-29
+
+Test build for RT08's panel lighting up (a spotlight lit the whole panel for a moment).
+
+- **Found with 3 probes:** the panel spot lies inside a coarse 16 m "distance shell" the game keeps for that part of the building but doesn't draw up close. Our copy of it sits 9-20 cm in front of the real wall and swaps between two versions as the game changes detail level. In the 320-triangle version, the spotlight's shadow ray (and the sun's) left the shell 0.55 m out, just past the self-hit allowance, so the panel counted as shadowed from the lamp. In the other version the ray got through, and the panel lit up.
+- **Fix:** sun and lamp shadow rays now find the object their start point is inside (a camera ray that hits something clearly in front of the depth point), and pass that object's back faces at any distance. A ray leaving an object can't be shadowed by it. Its front faces still block.
+- **Caveat:** with the game's lamps (Numpad 2) the panel is dim, so in the game something does block that spotlight. In the probes only the shell's 320-triangle version did. If the panel now stays lit all the time, the real blocker (probably the edge of the wall the lamp hangs on) is missing from our scene, and that is the next thing to find.
+- Check in game: at RT08, does the panel stay dim, stay lit, or still switch? Compare with Numpad 2. Also glance at walls and floors near lamps for light leaking where it shouldn't.
+
+## 0.5.178 - 2026-11-29
+
+- **Confirmed in game:** starting the sun shadow rays at the game's depth point (Alt+Numpad 3) stopped RT08's lattice shadow lines from jumping. It is now the default; Alt+Numpad 3 switches back to the old start on our copy of the surface, for comparisons.
+- Still open at RT08: a lamp below the panel sometimes lights up the whole panel. Next test: Numpad 2 (RT lamps vs the game's lamps) there.
+- Check in game: look at a few places (floors, walls, plants, objects standing on the ground) for new shadow speckles or missing contact shadows.
+
+## 0.5.177 - 2026-11-29
+
+RT08 test build: a live switch for where sun shadow rays start.
+
+- **0.5.176 didn't fix RT08.** New probes at the panel found that our copy of it switches between a 320-triangle and a 626-triangle mesh as the game swaps its detail level, with its surface 19 or 9 cm in front of the surface the game draws. The lattice above it also switched versions. Sun shadow rays start on our copy, so the panel's shadow was worked out on a surface that jumped about 10 cm back and forth: the "indent".
+- **Alt+Numpad 3** now switches where the rays start: on our copy of the surface (as before) or at the game's depth point, the surface you actually see. A start inside our copy leaves through a back face, which the shadow ray already passes.
+- Check in game: at RT08, does the panel stop jumping with the depth start? Also look at a few other places (floors, walls, foliage) for new shadow speckles or missing contact shadows with the depth start.
+
+## 0.5.176 - 2026-11-29
+
+Fix for RT08 (the roof-lattice shadow lines on a wall panel jumped as the camera moved, "as if the panel indents for a second").
+
+- **Found with 0.5.175:** the lattice never changed. Six probes at one spot on the panel showed the game's depth point sitting about 12 cm behind our copy of the panel (the sun ray hit the panel's inside 0.12 m from the start). That 1% gap is why the sun pass starts its rays on our copy of the surface, found with a camera ray, and only falls back to the depth point when that ray fails.
+- **The cause:** the camera ray stopped on things in front of the visible surface, such as the glass along the arch in front of the panel, which the game doesn't write to depth. Those pixels fell back to the deeper depth point, so the lattice shadow was worked out as if the panel were set back. The glass edge slides across the panel as you move, so the shadow lines jumped only while moving.
+- **Fix:** the camera ray now only looks around the depth distance (5% either side, at least 15 cm), and it skips plain glass. Surfaces behind glass, a character or anything else in front now get the same accurate start point as the rest.
+- Check in game: RT08's panel lines should stay put while you move. Shadows seen through windows and glass should be steadier too.
+
+## 0.5.175 - 2026-11-29
+
+Diagnostic build for RT08 (lattice shadow lines jumping on a wall panel).
+
+- **Found so far:** the jump goes away with the game's shadows (Numpad 3), but not with reflections off or in the one-ray hit-distance view, so the softening filter and reflections are not the cause. The alignment view stayed white, so the RT copy of the panel matches what the game draws.
+- Theory: the roof lattice swaps between detail levels (instance numbers changed between probes at RT03), and the simpler version's bars sit elsewhere.
+- `[watch]` (verbose log only) no longer logs a line for every slot change. The slot changes every frame, which spent the 400-line budget in seconds.
+
+## 0.5.174 - 2026-11-29
+
+Clean-up after the RT03 fix.
+
+- **Confirmed in game:** 0.5.173 fixed RT03 (the floor under the spaceport roof stays shaded) and RT07 (the ceiling shadows no longer flash). The distant New Atlantis buildings also flicker less, because rays starting near the big distant-detail blocks were skipping blockers the same way.
+- The diagnostics added while hunting it now run only with `[Debug] bVerboseLog=1`: the shadow-mask readback (`[mask]`), the per-frame scene counts (`[scene]`), the probe's watched blocker (`[watch]`), the sun-direction check (`[sun]`) and the shadow-map run log (`[shadowmaps]`). Normal logs are shorter, and the mask readback no longer copies the mask every 10 frames.
+
+## 0.5.173 - 2026-11-29
+
+Fix for RT03 ("sunlight going crazy" under the spaceport roof), and likely RT07 (flashing ceiling shadows).
+
+- **Found with 0.5.172:** the roof's entry in the RT scene is identical every frame (same mesh, BLAS, position and ray mask). Only its slot in the instance list changes, because instances are packed in whatever order the GPU writes them.
+- **The cause:** sun shadow rays take the first hit they find, which isn't always the nearest one. When that hit is one the ray should pass through (the back face of a giant distant-detail block, or a self-hit), the ray restarted *beyond* it and skipped everything in between, including the roof 24 m up. Which hit is found first depends on the TLAS layout, which changes with the instance order every frame, so the floor flipped between shaded and lit. The probe always traces for the nearest hit, which is why it always said "blocked".
+- **Fix:** after the first hit to pass through, the ray is traced again from its start for the nearest hit and steps through hits in order. Lamp shadow rays had the same pattern and get the same fix.
+- Check in game: RT03 should stay steadily shaded under the roof, with sunlight only where the skylight really lets it in. Also check RT07's ceiling shadows. Costs a little more only on rays that pass through a back face.
+
+## 0.5.172 - 2026-11-29
+
+Diagnostic build, step 9 for RT03.
+
+- **Found with 0.5.171:** the RT scene's counts stay identical frame to frame (103,158 instances, 5,664 within 50 m) while the mask flips between 48% and 99%. So the roof doesn't leave the scene. Something about the roof instance itself changes: its mesh, BLAS, position or mask.
+- New `[watch]` lines: a probe press (Numpad .) makes its sun blocker the watched instance. Every frame, the TLAS build records that instance (seen, accepted or rejected, mesh from LOD entry 0, hit group, BLAS address, size, flags, position, scale, final ray mask and slot) and logs every change, 400 lines at most.
+
+## 0.5.171 - 2026-11-29
+
+Diagnostic build, step 8 for RT03.
+
+- **Found with 0.5.170:** the single unfiltered sun ray (hit-distance view) flips too, so the soft rays and the filter aren't the cause. Its maps show the whole lower half of the screen switching between "blocked about 24 m up" (the roof) and "no hit at all", so the roof drops out of the RT scene for several frames at a time. Not the cause: duplicate removal (duplicates are only counted), the per-frame instance limit (25% plus 4096 headroom), or missing BLAS builds (none skipped, failed or stale).
+- New `[scene]` lines: the RT scene's instance counts per frame (total, within 50 m, at 50-200 m, left out as too small, glass), logged whenever they change once RT is live, up to 300 lines, tagged with the frame they were counted in, to line up with `[mask]`.
+
+## 0.5.170 - 2026-11-29
+
+Diagnostic build, step 7 for RT03.
+
+- **Found with 0.5.169:** the shadow pass disagrees with its own probe. At frames 3135 and 3226 the probe's full-screen grid found all 144 samples blocked, while the mask written in the same frames was only about 50% shaded in the lower-left. Same frame, same scene, same sun direction, so the difference is inside the shadow shader: where the rays start (a camera ray into the scene first, the depth point otherwise), the 8 rays across the sun's disc, or the soft-shadow filter.
+- `[mask]` lines now show the sun mode, so a run with Ctrl+Numpad 3 (hit-distance view: one unfiltered ray to the sun's centre; then the alignment view) shows which part varies.
+
+## 0.5.169 - 2026-11-29
+
+Diagnostic build, step 6 for RT03.
+
+- **Found with 0.5.168's mask readback:** the RT sun shadow itself flips. Under the skylight (the left third of the screen), the mask switches between fully shaded and lit for seconds at a time, while the screen centre stays shaded. The game's lighting is fine.
+- Ruled out: the phantom detector (with `bPhantomDetect=0` it still flips).
+- The `[mask]` readback now starts only once RT has fully faded in, and samples every 10 frames, up to 300 samples. Each probe then has a mask sample within a few frames, to check whether the probe (same sun rays and scene) agrees with the shadow pass.
+
+## 0.5.168 - 2026-11-29
+
+- Fix for the `[mask]` readback: mapping the copy failed because the read range (row pitch x height) was 12 bytes past the buffer, since a copied texture's last row is shorter than the pitch. It now maps the buffer's real size. The copy itself worked in 0.5.167 (2292x960, R8_TYPELESS).
+
+## 0.5.167 - 2026-11-29
+
+- The `[mask]` readback still logged nothing in 0.5.166, not even an error. Every early exit now logs its reason once (`[mask] readback skipped: ...`), and the first successful copy is logged too.
+
+## 0.5.166 - 2026-11-29
+
+- Fix for 0.5.165's diagnostic: the game's contact-shadow mask is `R8_TYPELESS`, not `R8_UNORM`, so the `[mask]` readback skipped every sample. It now accepts any 8-bit R8 format.
+
+## 0.5.165 - 2026-11-28
+
+Diagnostic build, step 5 for RT03.
+
+- 0.5.164's log showed that every run of the game's shadow-map pass draws the four cascades of one sun, so the "other light's shadow map" theory was wrong. It also showed that the game's cascades use a sun at about 35 degrees elevation, while the direction the RT shadow rays get is 30 degrees, from a different azimuth.
+- New `[mask]` lines: every 20 frames, the game's contact-shadow mask is copied back right after the RT sun pass writes it. The line gives a 32x12 map (`#` shade, `+` partial, `.` lit) and the shadowed share of the screen and of its lower-left third. 90 samples at most. If the mask flips with the screen, the RT write varies. If it stays shaded while the screen flips, the game's lighting gets its sun from elsewhere.
+
+## 0.5.164 - 2026-11-28
+
+Diagnostic build, step 4 for RT03.
+
+- 0.5.163's 200 lines were again all from loading (the scene exists before RT fades in): all "kept" runs, each with a full 4096x4096 viewport.
+- `[shadowmaps]` now logs only runs whose draws were dropped (where the other light's shadow is lost), the first 40. Each line lists the viewports and the first 8 rows of every constant buffer bound to the run (graphics and compute), so a sun cascade (orthographic) can be told from another light's shadow map (perspective).
+
+## 0.5.163 - 2026-11-28
+
+Diagnostic build, step 3 for RT03.
+
+- 0.5.162's log showed that every `ShadowMapInstance` run draws into one of the same four 4096x4096 depth textures, about two runs per texture per frame. So the other light's shadow map shares the sun cascades' textures, and the texture alone can't tell them apart. Its line budget was also spent on loading frames.
+- `[shadowmaps]` now writes one line per run, only once RT is live (200 lines at most), with every viewport the run sets. A cascade should fill its texture, while a spot or "focus" shadow should draw into a smaller region.
+
+## 0.5.162 - 2026-11-28
+
+Diagnostic build, step 2 for RT03 (sunlight flipping under the MAST roof).
+
+- **Cause confirmed:** with `bReplaceGameSunShadows=0` (the game keeps its shadow maps), RT03 is steady. To remove the game's sun shadows, the plugin drops the draws of every `ShadowMapInstance` run. That also empties another light's shadow map there, so that light shines through the roof on and off. 0.5.161's probes agree: the RT sun shadow was blocked even on bright frames.
+- New `[shadowmaps]` log lines list the depth textures (size and array slices) each `ShadowMapInstance` run draws into, per frame. They're logged when the set changes and every 600 frames, so the next build can empty only the sun's cascades.
+- A new device hook tracks depth-stencil views (`CreateDepthStencilView`) for this.
+
+## 0.5.161 - 2026-11-28
+
+Diagnostic build for RT03 (the sunlight under the MAST roof still flips on and off).
+
+- 0.5.160's cause was wrong: its log shows the RT sun pass applied on every frame, with no skips. A brightness measurement of the clip rules out exposure: the sky and the far corridor stay steady while the area under the roof jumps between shade and full sun. So the RT shadow result itself changes. The new suspect is the sun direction the shadow rays are given.
+- New `[sun]` log lines: every jump of more than 2 degrees in the sun direction the RT pass uses (the first 20), and every 600 frames how many jumps there were, how often the constants came from another thread, and how many times the game's contact-shadow pass ran in one frame.
+- 0.5.160's changes stay: sharing the sun constants across threads, and only replacing the game's shadows while the RT pass is applying.
+
+## 0.5.160 - 2026-11-28
+
+- **Fixed (probably): sunlight flipping on and off under roofs** (RT03, the MAST plaza). The RT sun pass needs the game's sun-direction constants, and it only took them if the game had recorded its contact-shadow pass on the same worker thread. The game spreads that work over several threads, so on many frames the RT sun pass was skipped. The game's own sun shadows are switched off while RT shadows are on, so those frames came out fully sunlit. Now the newest constants from any thread are used.
+- **Safety net:** the game's sun shadows are now only switched off while the RT sun pass is actually applying. If it stops for any reason, the game's shadows come back instead of full sunlight.
+- The log now reports skipped RT sun frames every 600 frames (`sun shadows skipped on N of the last 600 frames`). Before, skips only showed in a sample line every 1800 frames.
+- To check in game: RT03 should stay steady, with the people under the roof in shade. The log should have few or no "sun shadows skipped" lines.
+
+## 0.5.159 - 2026-11-28
+
+- **A guard on the RT scene's camera** (did NOT fix RT03, see below). The RT scene is trimmed around the camera to save work. The plugin now also reads the main view's camera every frame. If the camera used for trimming is more than 30 m from it, or can't be read, the build uses the main view's. A `[camera]` line logs each switch (the first 5 times, then every 600th). In game it only fired in menus.
+- **RT03 "sunlight going crazy" is still open.** The theory behind the guard was wrong: the far-away scene snapshots were menu frames. A probe of a sunlit wall shows the sun ray blocked by the roof, so the extra light comes from another pass (most likely GI feeding on its own last-frame image).
+- Confirmed in game: 0.5.158's fix for pink reflections works (no pink after screenshots or alt-tabs).
+- To check in game: RT03 should stay steady, with the people under the roof in shade. Look for `[camera]` lines in the log.
+
+## 0.5.158 - 2026-11-28
+
+Fixes from the first full regression run (RT01-RT10, Ultra, `RT Clean` profile).
+
+- **Fixed: reflections turning pink, or showing patterns, after an alt-tab, a screenshot or a menu.** Whenever the game briefly renders at another size (it does this on every focus change), the plugin's buffers grew to that size and stayed. The glow memory and correction cache inside them sit at offsets that depend on the size, so after returning to the normal size they read leftover data. Now any size change gives fresh, empty buffers (at most once a second).
+- **Fixed: a VRAM leak.** Buffers replaced by a resize were kept forever, about 0.5 GB per alt-tab or screenshot. They are now freed 3 seconds later. This is likely part of the "VRAM over long sessions" beta blocker.
+- To check in game: alt-tab or take a screenshot a few times, then press F8 off and on. Reflections should stay normal, and the log's `VRAM` line shouldn't climb with each alt-tab.
+
+## 0.5.157 - 2026-11-28
+
+- **Ultra is the default quality again**, in the shipped ini, the plugin's built-in fallback and the Gameplay Options menu (`StarfieldRT.esm`). A save that already stores a quality choice keeps it, so check Gameplay Options > Starfield RT after loading an older save.
+- **Every game run keeps its own log.** At start-up, the previous `Starfield RT.log` moves to `SFSE\Logs\Starfield RT Logs\Starfield RT <date> <time>.log` (the time that run ended). The newest 30 are kept. This makes it possible to test one spot per game start and still compare every spot's log.
+
+## 0.5.156 - 2026-11-28
+
+Beta hardening, part 1: things that only show up on other people's PCs.
+
+- **Small log.** A normal session already writes only about 25-130 lines a minute. The big bursts came from old reverse-engineering dumps: about 2,400 lines when the first scene loads, and about 8,000 lines on every probe press. Those dumps (the GatherIndirect, glass and cubemap binding surveys) now only run with the new `[Debug] bVerboseLog=1`. The probe itself still logs everything useful (hit, sun ray, reflection, skinned characters).
+- **No DXR 1.1 means no RT, not a crash.** If the GPU or driver lacks DXR 1.1, the plugin installs none of its per-frame hooks, so the game runs as normal. A warning appears on screen once a save is loaded, and in the log.
+- **Ray Reconstruction checks the Streamline files at start-up.** The check reads the folder `sl.interposer.dll` loads from:
+  - every `sl.*.dll` must have the same version (2.14 or newer);
+  - `sl.common`, `sl.dlss` and `sl.dlss_d` must be there, and so must `nvngx_dlssd.dll`.
+
+  If anything is wrong, RR stays off and the game's own DLSS runs. A warning on screen says what's wrong, and the log lists every file's version (`[SL] Streamline files in ...`). Before this, a wrong set could fail Streamline's start-up or crash the game.
+- **The default quality is High** (was Ultra) in the shipped ini. The Gameplay Options menu still overrides it once a save loads. DRED crash reports and the PERF timing lines stay on for the beta, since they are what bug reports need.
+- **Removed dead code:** the old "shrink the game's shadow distance" helper (from 0.1.24) was never called. Its ini line `fGameSunShadowDistanceWithRT` (listed in 0.5.155) is gone too.
+- The game's cubemap reflections are only blanked while our scene exists (an extra guard for the no-DXR case).
+- Important messages can now appear on screen even with `bOnScreenMessages=0`.
+
+**To check in game:**
+- Ray Reconstruction should still run as before. The log should have a `[SL] Streamline files in ...` line listing 2.14.16 for every file, and no "Ray Reconstruction off" warning.
+- A probe press should add a few hundred log lines, not about 8,000.
+## 0.5.155 - 2026-11-28
+
+Project cleanup before an outside code review. The game looks and behaves the same as 0.5.154.
+
+- **New docs:**
+  - `HANDOFF.md`: current state, paths, commands, the debugging playbook and next steps, so anyone can pick the work up cold. It is updated with every version from now on.
+  - `docs/ARCHITECTURE.md`: how the plugin hooks the frame, the RT scene, instance masks and shaders.
+- **Docs moved:** `PLAN.md` and `RT_FINDINGS.md` are now in `docs/`.
+  - `PLAN.md` is reorganised: current state, beta checklist, a blocker table, open issues, north star and 1.0 settings. The old dated status sections are gone (they are in this changelog).
+- **README rewritten:**
+  - an effect table with its toggles, requirements including the Streamline 2.14.16 files, build steps including the shader step, and the repository layout;
+  - removed the outdated roadmap table and the partial settings table (the ini documents every setting);
+  - fixed broken characters.
+- **Broken characters repaired** (text saved in the wrong encoding) in this changelog and in the findings notes.
+- **The ini now lists two settings the plugin always read but the file never showed:** `iMasterToggleKey=119` (F8) and `fGameSunShadowDistanceWithRT=0.1`. Both have their existing defaults, so nothing changes.
+- **Removed:**
+  - Python bytecode (`tools/__pycache__`) from the repository;
+  - a duplicate `nvngx_dlssd.dll` and the 2026-11-22 backup of the broken mixed Streamline set from `dlls/` (local only, moved to the Recycle Bin).
+- **Renamed:** the local Streamline SDK folder, from `v2.12.16` to `v2.14.16`, which is what it actually contains.
+- **`.gitignore`** now also covers `__pycache__/` and `.claude/`.
+- **AGENTS.md** points to the handoff and adds the commit, install and docs rules.
+- The DLL's description no longer says "Phase 0 diagnostics".
+
+Nothing to check in game beyond a normal start: the log should show 0.5.155 and no "pipeline unavailable".
+## 0.5.154 - 2026-11-28
+
+- **Fixed: trees "glowing" at night** (tester: the trees in the Jemison atrium in front of The Viewport, 2 probes and 6 toggle screenshots).
+  - The toggles found it: GI off, the game's lamps and the game's sun shadows all left the trees bright. Only reflections off (Numpad 0) and F8 darkened them. The yellow-green haze on the polished wall behind the tree went away with them too.
+  - Probe on the leaves: roughness 0.71, but the "glossier floors" art setting (`fReflectionGloss` 0.55, `fReflectionStrength` 1.3) applied to leaves too. Their roughness dropped to 0.39, and the reflection added about 16 times the game's own leaf specular (0.04 vs 0.0025 HDR). Lit by the spotlights around the atrium, the whole canopy shone.
+  - Leaves (G-buffer type 2 on a vegetation object, found by 0.5.152's check) now get no gloss or strength boost, and a third of the physical reflection weight. A leaf inside a canopy mostly faces other leaves, and the game keeps foliage specular faint too.
+- **0.5.153 result:** the window reflection is dark now. The Viewport's bar area at night is not much brighter than the game's own look, so no day/night settings.
+- **To check:** the atrium trees at night should look close to F8 (all effects off). The wall behind the right tree should lose most of its yellow haze. If some haze remains, probe the wall again. Potted plants should look dull, not shiny.
+
+## 0.5.153 - 2026-11-28
+
+- **Fixed (again): the Jemison window showed white in the floor reflection** (tester screenshot, 2 probes).
+  - The same kind of invisible object was back in front of the window: instance 26667, family 12, 48 triangles, never drawn, at the same spot as 0.5.151's 29417/29418. This time its material was 22, not 10 or 11, so 0.5.151's rule (built-in materials 1-15) missed it. The floor reflected it lit by our lamps (HDR 1.8) instead of the dark window. The glass pass rates it as real glass, so these are most likely the window's transparent panes, which never write to the depth buffer.
+  - Material numbers can't tell these panes from family 12 screens. Whether the game draws them can: the phantom detector (0.5.134) already compares camera rays with the game's depth. It now runs again by default, but only marks family 12 objects (`bPhantomDetect=2`). A marked object drops out of reflections, GI and shadows within a second or two of being on screen. Family 12 screens are drawn, so they stay. Other objects are never marked, so the 0.5.142 problem (far roof beams losing their shadows) can't come back.
+  - `bPhantomDetect` is now 0 off, 1 all objects (the old behaviour), 2 family 12 only.
+- **To check:** the window's floor reflection should turn dark within a second or two of looking at the window. The magenta family 12 screen in Neon should still glow in reflections. Also check the plant and the dimpled panel from 0.5.152.
+
+## 0.5.152 - 2026-11-28
+
+- **Fixed: plant leaves were noisy mirrors** (tester: a potted plant in Jemison "too reflective" with a noisy reflection, 2 probes).
+  - The leaves are G-buffer material type 2. Since 0.2.46 type 2 has been treated as glass (the thick doors), whose roughness is set to 0 (`fGlassRoughnessScale=0`). So leaves with roughness 0.51-0.62 reflected like perfect mirrors, and at roughness 0 mixed mode sent them raw to Ray Reconstruction.
+  - Now, for type 2 pixels only, a camera ray checks which object is drawn there. Vegetation (family 3) keeps the game's roughness, so leaves get a soft, faint sheen again. Real glass is unchanged.
+- **Changed: mixed RR mode sends fewer surfaces raw** (tester: a dimpled panel by the window "very noisy", probe).
+  - The panel is polished metal (metal 0.98, roughness 0.165) with a bumpy texture. Mixed mode (0.5.149) sent roughness up to 0.25 raw, fading out from 0.15, so this panel was about 95% raw, and at that roughness one fresh ray per pixel stays noisy.
+  - The raw range is now roughness 0.08-0.15 (fully raw below 0.08). The gold trim (0.07) stays raw, and the panel gets our filters again.
+- **0.5.151 result:** the window reflection is fine now.
+- **To check:** the plant: dull, calm leaves. The dimpled panel: less fizz. The gold trim: still as calm as before (if not, Ctrl+Numpad 1 to compare). Glass doors should still reflect sharply.
+
+## 0.5.151 - 2026-11-28
+
+- **Fixed: the big Jemison window looked lit up in floor reflections at night** (tester screenshot and probes of the window and its reflection).
+  - The floor did not reflect the window. It reflected two invisible objects standing in front of it: instances 29417 and 29418 (family 12, built-in materials 10 and 11, 20 and 48 triangles, the game never draws them). Our lamps lit them (HDR 1.8), so the floor showed a bright panel where the dark window should be. They also blocked the moonlight there.
+  - 0.5.138 already made the game's built-in materials 1-15 "effects" (traced by no ray) for family 0. This now covers family 12 as well. This is the same kind of object as instance 29537 from the 0.5.150 notes. Family 12's real screens use content materials (72 in the earlier probe), so they are not affected.
+- **To check:** the window reflection on the floor at night should be dark, like the window. Family 12 screens (the magenta one in Neon) should still glow in reflections.
+
+## 0.5.150 - 2026-11-27
+
+- **Fixed: an odd bright angular shape on a polished floor in Jemison** (tester screenshot and probe).
+  - The shape was a reflection. The floor (roughness 0.09) reflected instance 59917, 0.8 m away: a 46-triangle object about 8 m across just above the floor. It moves (its current and previous transforms differ) and the game never draws it (0 visible samples in the probe grid): likely a hologram. Our lamps lit it brightly (about 6 HDR), and it also blocked one lamp's light.
+  - Its material flags are 0x13. Solid materials in the probes read 0x11 and window glass 0x12, so bit 1 (0x02) marks see-through materials. The glass rule only checked bit 0, so this one counted as solid. Now a standard material is glass when bit 0 is clear OR bit 1 is set: reflection, GI and lamp-shadow rays skip it, and the glass pass still finds it.
+- **Seen in the same probe, not changed:** instance 29537 (family 12, 48 triangles, 64 m, never drawn) blocks the moon and 4 of 15 GI rays there. Family 12 also includes real screens, so it is left alone for now.
+- **To check:** the floor spot: no bright shape. Real objects should still show in reflections; if something solid vanished from reflections, probe it (its material would have bit 1 set).
+
+## 0.5.149 - 2026-11-27
+
+- **New: mixed Ray Reconstruction mode, the new default** (`bRRRawMode=2`; tester: raw "is very noisy when moving and then it settles down. Can't we have the positives from both?").
+  - Raw mode (0.5.148) gave RR unfiltered reflections AND unfiltered GI. RR cleans up polished-surface reflections far better than our filters (the gold trim), but GI and rough reflections at one fresh sample per pixel are very noisy while moving, until RR has gathered enough frames.
+  - Mixed mode: reflections on polished surfaces (roughness under 0.2, fading over 0.15-0.25 so there's no seam) skip our temporal and spatial filters and go raw to RR. Rough reflections and all GI keep our filters (and GI goes back to one ray per 2x2 pixels, so it's cheaper again).
+  - `bRRRawMode` is now 0 = our filters, 1 = everything raw, 2 = mixed. Ctrl+Numpad 1 cycles 0 -> 1 -> 2 in game, with a HUD message.
+- **0.5.148 result:** raw is much calmer on the gold, but noisy while moving.
+- **To check:** the gold trim should stay as calm as in raw mode, and walking around shouldn't be noisy (walls, floors, ceilings). Compare with Ctrl+Numpad 1.
+
+## 0.5.148 - 2026-11-27
+
+- **Changed: Ray Reconstruction raw mode is on by default again** (`bRRRawMode=1`; tester: "wow, raw is so much calmer").
+  - 0.5.147's extra history didn't calm polished gold. Probes showed why: where the reflected object is hidden from the camera, the reflection uses our own shading of it, which varied about 6x between frames (1.2-2.0 vs 0.2-0.3 HDR), while neighbouring pixels took the steadier screen colour. Smoothing can't hide that.
+  - In raw mode, reflections and GI skip our own temporal and spatial filters and give Ray Reconstruction one fresh sample per pixel, which is what it's trained on. In game this was much calmer on the gold. It was turned off in 0.5.10 because it flickered then; many fixes since have changed that.
+  - Cost: GI traces one ray per pixel instead of one per 2x2 in raw mode, so the GI pass takes more GPU time (PERF GI line). Ctrl+Numpad 1 still toggles it live.
+- **0.5.147 result:** still noisy on the gold.
+- **To check:** GI-lit areas (walls, ceilings, shadowed corners) for new crawling or blotches, and the frame rate. Raw mode only applies while Ray Reconstruction runs (DLSS selected in the game's settings).
+
+## 0.5.147 - 2026-11-27
+
+- **Changed: calmer reflections on polished metals** (tester: gold trim and similar materials "very noisy", video).
+  - Reflections already trace one ray per pixel on Ultra, and Ray Reconstruction gets the reflection hit distance as a guide. But our own frame-to-frame smoothing gave mirror-like surfaces only about 2 frames of history: 50% of each new frame at roughness 0, 43% at the gold's 0.07, against 8% on rough surfaces. That was so a mirror's reflection wouldn't lag behind the view. So per-frame noise went through almost unfiltered: lamp shadow samples at the hit point, and pixels switching between the screen's colour and our shading where thin objects are reflected.
+  - Now the mirror end takes 25% of each new frame (about twice the history). To avoid ghost smears when moving, history is also clamped tighter to what's around it on mirror-like surfaces (1.5 instead of 2.5 standard deviations of the 3x3 neighbourhood).
+- **To check:** gold trim and other polished metals: less fizz when standing still and walking. Watch for smearing or lag in mirror reflections when turning quickly.
+
+## 0.5.146 - 2026-11-27
+
+- **Fixed: a tree glowing at night, and gold trim with fizzing reflections** (tester probes on both, video of the trim). One cause behind both.
+  - Since 0.5.109, GI and reflections "learn a glow" for any object that looks brighter on screen than our own shading of it. That was meant for video screens (light we can't read from the material). But two other kinds of objects learned one:
+    - **The tree by The Viewport** (vegetation, family 3): the RT lamps near it add nothing (the spotlights point away, and the point lamp is out of range), so our shading was ~0.01 HDR while the screen showed ~0.3. It learned that difference as a glow and lit the wall and ground yellow-green, at night. (0.5.145's boost change didn't fix this; the glow itself was the problem.)
+    - **The gold metal lattice**: metals have no diffuse colour, so our shading of it is black, and it learned a glow too. Gold trim reflecting the lattice then switched pixel by pixel between the screen's real colour and that learned value: the grain in the video.
+  - Now only surfaces that can make light learn a glow: standard materials with emission flags, the video-screen family 7, and families whose materials we can't read. Glows learned before by other objects are dropped too.
+- **Probe log:** a reflection ray whose hit was on screen at a different distance printed "on screen, distance checked"; it now says "on screen but at another distance".
+- **0.5.145 result:** the tree was still bright.
+- **To check:** the tree at night: no glow on it or on the wall behind it. The gold trim: calmer reflections (some grain may remain where the lattice is thin). Ad screens should still light their surroundings.
+
+## 0.5.145 - 2026-11-27
+
+- **Fixed (likely): a tree in Jemison glowing at night, and the scene too bright** (tester screenshots, RT on vs F8 off; no probe yet).
+  - With RT on, a big tree by The Viewport and the wall behind it shone yellow-green, and the whole night scene was much brighter than the game's own look.
+  - A likely cause is 0.5.144's `fScreenGlowBoost`. Besides material emission it also boosted the "learned glow" at GI hits. GI learns a glow for any object that looks brighter on screen than our shading of it predicts, which is meant for video screens. A tree lit by spotlights we don't fully match learns one too, and the boost doubled it.
+  - Now the boost covers material emission and the video-screen family (7) only. Other objects' learned glow stays at physical strength, as before 0.5.144.
+- **To check:** the same spot at night: the tree shouldn't glow. If the scene is still too bright, toggle Numpad 1 (GI) to see if GI is the cause, and probe the tree and the wall behind it.
+
+## 0.5.144 - 2026-11-27
+
+- **New: screens and lit posters spill more of their colour onto their surroundings** (tester: "can we get screens like this to give off stronger color", the Trident and Jemison Mercantile ad screens at the spaceport).
+  - Probes on two screens: both are standard (family 0) materials with emission flags set (material +16 = 0x0002ce01, 0x00029b41) and a nearly black base colour, so all their light is emission.
+  - New setting `fScreenGlowBoost` (default 2.0): at GI ray hits, the light a surface makes itself (its material emission, or a video screen's learned glow) is multiplied by it. Hits the camera saw last frame are checked when they are brighter than half the exposure's white; off-screen hits always. Lit walls and ordinary bounce light stay physical, so light can't feed on itself (unlike `fGIScreenLight` above 1). 1 = physical, max 8.
+- **0.5.143 result:** the flashing in the roof glass is gone.
+- **To check:** the ground and walls next to the ad screens should carry more of the screen's colour. GI cost may rise slightly near bright surfaces (PERF GI line). If it's too much or too little, change `fScreenGlowBoost` in the ini.
+
+## 0.5.143 - 2026-11-27
+
+- **Fixed: flashing reflections in the spaceport's roof glass** (tester video and 4 probes on a roof pane, instance 15028, family 13).
+  - In all 4 probes the pane's reflection was steady at about 0.35 (HDR, exposed), but on 5 to 8 frames out of 64 the reflection ray hit a light panel (instance 28174, emission ~43) instead and returned about 44: over 100 times brighter for one frame. With the camera still, the slight per-frame changes in the ray's direction made it graze the panel's bright edge now and then.
+  - Thin-glass reflections were capped at 64x the exposure's white, so the spikes went straight through. Now 4x, the same cap GI uses since 0.4.6 for the same reason. Lamps still look bright in windows.
+- **0.5.142 results:** the roof lattice's shadow on the wall works.
+- **To check:** the roof glass: no flashing. Windows that reflect a lamp should still show it as a bright spot, just not blinding.
+
+## 0.5.142 - 2026-11-27
+
+- **Changed: window glass (material family 13) no longer blocks light.** This replaces the phantom detector's work on the spaceport's glass roof.
+  - 0.5.141's A/B test: with the phantom detector off, the roof lattice's shadow on the wall was gone completely. The roof's glass panes (16-triangle family 13 panes in the lattice) blocked all the moonlight again. So the detector was what let light through the panes, and it can't tell panes from thin, distant beams: it removed both.
+  - Family 13 is the window family (the Neon storefront pane was family 13 too). It was never tagged as glass, because the glass rule only reads family 0. Now family 13 gets its own mask 0x20: sun shadows, lamp shadows, GI and reflection rays pass through windows. The glass pass still finds them for window reflections, through its "anything in front" search.
+- **Changed: more reflection, darker shadows** (tester request). `fReflectionStrength` 1.0 -> 1.3 and `fReflectionGloss` 0.65 -> 0.55 (sharper), `fGIStrength` 1.0 -> 0.85 (less bounce light filling shadowed areas). Reflections can still be tuned live: Ctrl+Numpad * / / (strength), Ctrl+Numpad + / - (gloss).
+- **Changed: the phantom detector is off by default** (`bPhantomDetect=0`). It removed the shadows of real thin objects, and its main real case is covered above. The trash-bin shadow it was made for was never confirmed.
+- **0.5.141 result:** a shadowed area under "The Viewport" roof flashes (video). The probe found the spot shadowed by instance 24439, a 26-triangle part of the same building 1.2 m away. The cause of the flashing isn't known yet.
+- **To check:** the wall under the glass roof: light through the roof WITH the lattice shadow lines, steady while walking. Storefront windows: reflections still work. Anything that should be solid but now lets light through: probe it (it would be family 13). Also check whether The Viewport ceiling still flashes.
+
+## 0.5.141 - 2026-11-27
+
+- **Probe: reports shadows removed by the phantom detector.** The 0.5.140 fix didn't help: the roof lattice's shadow on the wall under the spaceport's glass roof still disappears after moving. Now each probe also traces the sun ray against objects masked out as "not drawn" (mask 0x10). The centre line reads `sun ray passes instance N ... masked out`. The grid adds `masked-out blockers (0x10): K lit samples would be shadowed by them`, listing the instances. If the lattice beams show up there, the detector is still the cause; if not, it's something else (for example the game's level-of-detail switch for the roof).
+- **A/B test:** the installed ini has `bPhantomDetect=0` for one run (read at startup).
+- **0.5.140 result:** the lattice shadow still disappears when moving.
+
+## 0.5.140 - 2026-11-27
+
+- **Fixed: the roof lattice's shadow on the wall disappearing once you move** (tester video and 3 probes; caused by 0.5.139).
+  - Video: the wall under the spaceport's glass roof showed the lit patch with the lattice's shadow lines at first, then the lines vanished while the patch stayed lit. All 3 probes found the light reaching the sky: nothing blocked it any more.
+  - The roof beams are thin: about 30 m away they are a pixel or two wide. A camera ray often clips our RT copy of a beam while the game's depth at that pixel (jittered by the upscaler) shows what is behind it. So the phantom detector counted the beams as "not drawn" there. Before 0.5.139, the exact hits cleared that again at once. With 0.5.139's hysteresis, those edge samples outnumbered the exact hits, so the beams were marked and stopped casting shadows.
+  - Now a "not drawn" sample only counts if none of the 4 pixels 3 px away shows a surface at that distance or nearer. A thin beam always has such a neighbour; the inside of a glass pane doesn't, so the panes are still caught. 0.5.139's hysteresis stays.
+- **0.5.139 result:** the blocky flashes on the plaza were gone after a reload.
+- **To check:** the wall under the glass roof: steady light WITH the lattice shadow lines, also after walking around. Other thin things (railings, poles, cables) should keep their shadows.
+
+## 0.5.139 - 2026-11-27
+
+- **Fixed: moonlight through the spaceport's glass roof flickering on and off** on the wall below (tester video and 2 probes).
+  - Video: a lit patch with the roof lattice's shadow in it switched fully on and off every few frames. The first probe found the light reaching the sun; the second, a moment later at the same wall, found it blocked by instance 19328: a 16-triangle roof glass pane (family 13, not tagged as glass, like the other family 13 panes in the suspect list).
+  - Cause: the phantom detector (0.5.134). Looking through a pane, the camera ray hits it in front of what the game shows, so after 16 samples it was marked as not drawn and stopped casting shadows. But where a pane lies on its frame, the ray hits it at the drawn depth, and a single such "visible" sample cleared the mark at once. So it flipped back and forth.
+  - Now the detector uses hysteresis: a phantom sample adds 1 (up to 32), a visible one takes off 2, the mark sets at 16 and clears only at 0. An object stays marked while more than 2/3 of its samples are phantom.
+- **0.5.138 results:** the curved shadows on the plaza are gone. Blocky flashes on the plaza floor (seen in a video) were gone after a reload, so they are not tracked down. They may have been GI reacting to the same phantom-mark flipping fixed here.
+- **To check:** the wall under the glass roof: steady light, no flashing. Real objects must still cast steady shadows (watch for any that fade out after looking at them for a second).
+
+## 0.5.138 - 2026-11-27
+
+- **Fixed: big curved "random shadows" on the New Atlantis spaceport plaza at night** (tester probes, 2 of them).
+  - Both probes found the same kind of object as the 0.5.137 yellow walkway: a 288-triangle half-sphere, 16 to 32 m across, centred on the floor (instances 5 and 6 here, 8819 at the walkway). They use the game's built-in materials 5 and 6 and are never drawn: 0 to 1 visible samples against 54 to 84 shadow blocks. Their curved edges are the shadow shapes on the plaza.
+  - The phantom detector couldn't clear them: where the half-sphere crosses the floor, the camera ray hits it exactly where the game shows the floor, and each of those "visible" samples resets its count.
+  - Objects with the game's built-in standard materials 1 to 15 (made at startup, before any game content) are now treated as effects, like material 0 (smoke and haze, 0.2.64). No shadow, GI or reflection ray traces them.
+- **0.5.137 (GI rays pass through solid back faces) is included**, and wasn't tested yet.
+- **To check:** the plaza and the walkway at night: no curved shadows, no yellow. Watch for anything real that lost its shadow or vanished from reflections. If something did, probe it: it would be a real object using one of those materials.
+
+## 0.5.137 - 2026-11-27
+
+- **Fixed: a yellow band on the floor of a New Atlantis walkway at night** (tester probes, 2 of them).
+  - All 15 GI rays from the floor hit the underside of a 16 m object above it (instance 8819, material 6). The game never draws it from there: it was never visible in the probe grid. Every hit was a back face. Our GI shaded those back faces with the object's own material, which comes out pure yellow (0.78, 0.78, 0.00), and bounced it onto the floor. The screen colour there was (0.94, 0.95, 0.32).
+  - The game hides back faces, so from that side the object shows nothing. GI rays now pass through the back face of any solid object and see what lies behind it. Alpha-tested cards such as leaves are drawn from both sides, so they keep their back faces. So do characters, for clothing inner sides.
+  - The phantom detector couldn't catch this object: it only checks what camera rays pass through, and the camera looked down at the floor below it.
+- **0.5.136 result:** RT sun shadows are back (log: "sun shadows ... applied").
+- **To check:** the walkway spot: the yellow should be gone. Rooms and areas under real roofs and canopies should not get brighter: if any do, probe there (that would be a roof the game draws two-sided).
+
 ## 0.5.136 - 2026-11-26
 
 - **Fixed: no RT sun shadows at all since 0.5.134.** The phantom detector added a binding to the sun-shadow root signature, but the parameter count passed to D3D12 stayed 12, so the sun-shadow pipeline failed to build (log: `sun shadows ...: skipped: pipeline unavailable`). That's a big part of "nothing dark anymore", and why the trash-bin shadow was gone in 0.5.134 (not the phantom fix: as suspected, coincidence). The phantom detector itself never ran either, so it is untested.
@@ -1206,7 +1738,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.5.1 - 2026-11-20
 
 - **0.5.0 result:** no crash, and the guide images were made and tagged. But Streamline answered the RR function lookup with result 31 (`eErrorFeatureMissing`): it accepted the request to load DLSS-RR but didn't load the plugin, even though sl.dlss_d.dll and nvngx_dlssd.dll are next to Starfield.exe. The game kept running normal DLSS (the fallback worked).
-- **Diagnostic:** the game gives Streamline no log file, so its reason is invisible. The plugin now raises Streamline's log level to verbose and forwards its messages into our log (`[SL log â€¦]`): warnings, errors and anything about plugins, features or NGX. The game's own log callback, if any, still gets every message.
+- **Diagnostic:** the game gives Streamline no log file, so its reason is invisible. The plugin now raises Streamline's log level to verbose and forwards its messages into our log (`[SL log …]`): warnings, errors and anything about plugins, features or NGX. The game's own log callback, if any, still gets every message.
 - **Check in-game:** start the game with DLSS on, load a save, quit, and send the log.
 
 ## 0.5.0 - 2026-11-20
@@ -1214,18 +1746,18 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **New: DLSS Ray Reconstruction (north star item 4, first version).** NVIDIA's AI denoiser from Cyberpunk's path tracing now runs in place of DLSS Super Resolution. It denoises and upscales the ray-traced image in one step, trained on exactly this kind of noise.
 - **How it's wired** (from the 0.4.11 `[SL]` log):
   - `slInit` now also loads DLSS-RR.
-  - A new guide pass (right after GI and lamps) writes the four extra images RR needs at the DLSS input size (3440Ã—1440):
+  - A new guide pass (right after GI and lamps) writes the four extra images RR needs at the DLSS input size (3440×1440):
     - diffuse albedo;
     - specular albedo (from the game's own split-sum lookup table);
     - world normal with roughness (packed);
     - specular hit distance (one mirror ray per pixel).
   - Those are tagged together with the game's own DLSS inputs (colour, depth, motion vectors, exposure).
-  - Each frame the RR options mirror the game's DLSS options (Quality, 3440Ã—1440, HDR, pre-exposure) plus the camera matrices from the game's Streamline constants.
+  - Each frame the RR options mirror the game's DLSS options (Quality, 3440×1440, HDR, pre-exposure) plus the camera matrices from the game's Streamline constants.
   - The game's DLSS-SR evaluate then runs as DLSS-RR, but only once RR has loaded and its options and guides are in place. Otherwise, or if an RR evaluate fails, normal DLSS runs that frame.
 - **Files:** `sl.dlss_d.dll` (Streamline 2.14.16, production) and `nvngx_dlssd.dll` (310.9.16) were copied next to Starfield.exe. They are new files; nothing was replaced. `bDLSSRayReconstruction=0` in the ini (read at game start) goes back to normal DLSS.
 - **Not done yet:** our own denoisers still run before RR (RR is trained on raw noise, so a "raw" mode for our passes comes next if RR looks good). How it combines with the tester's DLSS-NR proxy and RenoDX is unknown.
 - **Check in-game (DLSS on):**
-  - The log should show `[RR] DLSS-RR plugin loaded â€¦ ready`, `[RR] guide images tagged â€¦` and `[RR] DLSS Ray Reconstruction is running in place of DLSS Super Resolution`.
+  - The log should show `[RR] DLSS-RR plugin loaded … ready`, `[RR] guide images tagged …` and `[RR] DLSS Ray Reconstruction is running in place of DLSS Super Resolution`.
   - Look for a cleaner, sharper image, or for problems: smearing, wrong colours, a black screen, crashes.
   - Compare with `bDLSSRayReconstruction=0` (needs a game restart).
 
@@ -1256,14 +1788,14 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **0.4.8 result:** blocky squares on floors with RT lamps on at High; they go away with the game's lamps (Numpad 2) or at Ultra. The log also showed the in-game Gameplay Options were still on High, which overrides the ini's Ultra.
 - **Fixed: squares with RT lamps at High.**
   - 0.4.8 kept a list of the 8 strongest lamps per pixel but shadow-tested only the first 4 slots at High. The list isn't sorted, so which lamps got a shadow depended on the order of the tile's lamp list.
-  - That order differs per 16Ã—16 tile, because the GPU builds the lists in parallel, so a bright lamp was shadowed in one tile and not in the next.
+  - That order differs per 16×16 tile, because the GPU builds the lists in parallel, so a bright lamp was shadowed in one tile and not in the next.
   - The list now only holds as many lamps as get shadow-tested (4 at High, 8 at Ultra): always the strongest.
 - **Check in-game:** at High and at Ultra, no squares with RT lamps on (Numpad 2).
 
 ## 0.4.8 - 2026-11-20
 
 - **Maximum quality: Ultra now maxes every effect, and Ultra is the ini default** (`iReflectionQuality=4`, `iShadowQuality=4`).
-  - **GI:** one cell per pixel (was one per 2Ã—2) with 2 rays each, so 8Ã— the GI rays of High. The noise should drop a lot.
+  - **GI:** one cell per pixel (was one per 2×2) with 2 rays each, so 8× the GI rays of High. The noise should drop a lot.
   - **RT lamps (Numpad 2):** the 8 strongest lamps per pixel get a shadow ray (was 4).
   - **Reflections (already at Ultra):** one ray per pixel, 6 km range, 64 animated characters within 40 m.
   - **Sun shadows (already at Ultra):** 8 soft rays per pixel at full resolution, 3 km range.
@@ -1281,17 +1813,17 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
   - So while moving, slanted surfaces kept throwing their history away and fell back to raw one-ray noise with an extra-wide blur: the drifting blobs.
   - Now the check asks whether last frame's sample lies on the same plane (distance along the surface normal, plus a sanity distance), which doesn't depend on the viewing angle. Slanted surfaces keep their history while you move.
 - **Same fix for the reflections' frame blending**, which used the same kind of test.
-- **Under the hood:** last frame's camera is now kept in full (rows 0â€“16 of the scene constants, was 0â€“8), to rebuild where last frame's sample was.
+- **Under the hood:** last frame's camera is now kept in full (rows 0–16 of the scene constants, was 0–8), to rebuild where last frame's sample was.
 - **Check in-game:** walk and turn in the same room. Walls and ceilings should stay calm with GI on, and moving lamps or people shouldn't leave ghost trails.
 
 ## 0.4.6 - 2026-11-20
 
-- **0.4.5 result (tester video and screenshot):** walls and ceilings "wave": soft blotches that shift every frame (frames 30â€“33 of the video). A big copy of your character still shows in a window: suit, backpack, a head looking up.
+- **0.4.5 result (tester video and screenshot):** walls and ceilings "wave": soft blotches that shift every frame (frames 30–33 of the video). A big copy of your character still shows in a window: suit, backpack, a head looking up.
   - The log shows on-screen reflection hits now use last frame's image ("yes").
-  - The first-person tag catches 2â€“6 parts of you, not all.
+  - The first-person tag catches 2–6 parts of you, not all.
 - **Fixed (likely): GI boiling.**
   - A GI ray that hits a small, very bright lamp panel brings back a huge value while its neighbours miss it. The blur and frame blending turned those rare spikes into slowly moving blobs.
-  - Each GI ray is now capped at 4Ã— the screen's white level (was 32Ã—), so lamps light a room evenly instead of in spikes.
+  - Each GI ray is now capped at 4× the screen's white level (was 32×), so lamps light a room evenly instead of in spikes.
   - GI also blends 48 frames (was 32) and blurs a little wider (radius 6, was 4).
 - **Fixed (likely): the rest of your body in windows.** Parts anchored near head height (helmet, head, backpack) sit level with the camera. 0.4.5 only tagged parts at least 0.5 m below it, so they were never hidden. Now: from 0.6 m above the camera to 2.5 m below, within 1.2 m sideways.
 - **Check in-game:**
@@ -1308,18 +1840,18 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **Cause of the noise:** 0.4.2 brought the game's lamps back into reflections and GI (they'd been missing since 0.2.60, which is why things looked calmer before). Each point seen in a reflection did a hard shadow test toward its brightest lamps, and neighbouring glossy rays land on different points, so the lamp light speckled.
 - **Fixed (likely):** lamps at reflection and GI hits are no longer shadow-tested by default (`iHitLampShadowRays=0`). Reflected surfaces are still lit by every lamp, just smoothly. The trade-off: a lamp behind a wall can shine through it in a reflection. The on-screen RT lamps (Numpad 2) keep their 4 shadow rays per pixel.
 - **New log line:** `[R] on-screen reflection hits use last frame's image: yes/no (reason)`. 0.4.4's noise fix for on-screen hits only works when this says yes.
-- **Fixed (likely): your character in window reflections.** You're recognised as the first-person player when your body is right under the camera. Running, the body lags or leans and dropped out of the old 0.75 m range, so it wasn't hidden. The range is now 1.5 m sideways and 0.5â€“2.5 m below the camera.
+- **Fixed (likely): your character in window reflections.** You're recognised as the first-person player when your body is right under the camera. Running, the body lags or leans and dropped out of the old 0.75 m range, so it wasn't hidden. The range is now 1.5 m sideways and 0.5–2.5 m below the camera.
 - **Check in-game:**
   - Room reflections: much calmer?
   - Windows while standing and running: no copy of you?
-  - Send the log if either is still off; the new `[R] on-screenâ€¦` line matters for the noise.
+  - Send the log if either is still off; the new `[R] on-screen…` line matters for the noise.
 
 ## 0.4.4 - 2026-11-20
 
 - **0.4.3 result:** Numpad 2 works (the GPU copy and descriptor swap do their job). Problems: room reflections were still very noisy, there were black squares around people's heads with the game's lamps off, and in first person a big T-posed copy of your character showed in windows and smoke.
-- **Fixed: black squares around heads.** Dialogue face lights are spotlights with a cone exponent of 0. Outside the cone my formula computed `pow(0, 0)`, which is NaN on the GPU, and NaN turns a pixel black. Every 16Ã—16 lamp tile that included a face light went black outside its cone.
+- **Fixed: black squares around heads.** Dialogue face lights are spotlights with a cone exponent of 0. Outside the cone my formula computed `pow(0, 0)`, which is NaN on the GPU, and NaN turns a pixel black. Every 16×16 lamp tile that included a face light went black outside its cone.
   - A safe power function now returns 0 there, never NaN, and a final guard drops non-finite results.
-  - The RT lamp pass also honours the game's **light channels** (lamp mask âˆ§ the pixel's G-buffer channel bits), as the game does. Face lights now light only the characters, not the walls behind them.
+  - The RT lamp pass also honours the game's **light channels** (lamp mask ∧ the pixel's G-buffer channel bits), as the game does. Face lights now light only the characters, not the walls behind them.
 - **Much less noise in reflections:** a reflection ray that hits something that was on screen last frame takes that spot's real lit colour from last frame's image (the capture GI already uses), like screen-space reflections, instead of re-lighting it with per-ray shadow tests.
   - In rooms most reflection rays hit visible walls, so most of the crawling noise goes away.
   - Off-screen hits, and hits behind glass or smoke, are still ray-traced.
@@ -1343,7 +1875,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **Safety:** compute root descriptors (buffers bound by address) are now tracked and restored after injected work too, not just tables and constants.
 - **Less noise in room reflections:**
   - Reflection hits now shadow-test only lamps bright enough to matter. Before, the first lamps found got the shadow test, often faint ones, leaving the bright lamp next to the surface unshadowed.
-  - The firefly clamp on reflection rays is tighter (16Ã— the exposure's white instead of 64Ã—).
+  - The firefly clamp on reflection rays is tighter (16× the exposure's white instead of 64×).
 - **Check in-game:**
   - Numpad 2: lamp light should visibly change between ray traced (with shadows) and the game's. The log should show `[lamps] RT lamps: applied`.
   - Room reflections should be calmer.
@@ -1359,7 +1891,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
   - the newer resource interfaces;
   - the newer creation calls (`CreateCommittedResource2/3`, `CreatePlacedResource1/2`, hooked when the device has them; slots checked against the Windows SDK).
 - **Fallback:** if the lamp lists still can't be found, reflections and GI read the game's lamps in place (the 0.2.58 way), so lamps aren't lost. The RT lamp pass then stays off, because without write access it can't switch the game's lamps off and would light them twice. The log says so.
-- **Check in-game:** press Numpad 2 in Neon. The log should show `[lamps] RT lamps: applied`, and the lamps should change. A new log line, `CPU-writable buffer registry hooks: Device8 â€¦, Device10 â€¦`, says which creation calls were hooked.
+- **Check in-game:** press Numpad 2 in Neon. The log should show `[lamps] RT lamps: applied`, and the lamps should change. A new log line, `CPU-writable buffer registry hooks: Device8 …, Device10 …`, says which creation calls were hooked.
 
 ## 0.4.1 - 2026-11-20
 
@@ -1370,11 +1902,11 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
   | Reflections off / RT / debug views | F2 | Numpad 0 |
   | RT sun shadows | F11 | Numpad 3 |
   | Probe (logs what's under the crosshair) | F8 | Numpad . |
-  | Reflection brightness | PageUp / PageDown | Numpad + / Numpad âˆ’ |
+  | Reflection brightness | PageUp / PageDown | Numpad + / Numpad − |
   | Soft shadows | F6 | Numpad / |
   | Leaf and fence cutouts | F7 | Numpad * |
 
-  The numpad 1, 2, 4â€“9 keys are unchanged.
+  The numpad 1, 2, 4–9 keys are unchanged.
 - The debug-only keys (lit test F4, skip test F3, PIX capture F10) have no key by default now; they can still be set in the ini.
 - **StarfieldRT.ini starts with a key map** listing every key. Each key still shows what it switched on screen.
 - **Check in-game:** with NumLock on, each numpad key shows its on-screen message.
@@ -1383,8 +1915,8 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **New: every lamp is ray traced (north star item 3, first version).** The game's own lamp lighting (point lights, spotlights, box-shaped area lights) is switched off, and the plugin draws those lamps itself:
   - **Shadows:** at every pixel, the 4 lamps that light it most get a shadow ray, so people, railings, signs and furniture cast real shadows under every lamp. Weaker lamps are added without a shadow test.
-  - **Same lamps as the game:** brightness, colour, falloff and spotlight cones follow the game's own formulas, decoded from its tiled lighting shader. The surface response matches the game's too: diffuse with 1/Ï€, GGX specular, metals tinted.
-  - **Speed:** lamps are first sorted into 16Ã—16-pixel tiles, so each pixel only considers the lamps that can reach it (up to 64).
+  - **Same lamps as the game:** brightness, colour, falloff and spotlight cones follow the game's own formulas, decoded from its tiled lighting shader. The surface response matches the game's too: diffuse with 1/π, GGX specular, metals tinted.
+  - **Speed:** lamps are first sorted into 16×16-pixel tiles, so each pixel only considers the lamps that can reach it (up to 64).
   - **Combines with the game:** the result goes into the game's own indirect-light targets, so its AO, fog, transparency and tone mapping apply as before.
   - **The sun is unchanged:** RT sun shadows as before.
 - **How the game's lamps are switched off:** each frame the game writes which lamps to draw into a small buffer. The plugin reads those lists first (for its own use), then empties them for the game's lighting. That only happens while the plugin's lamp pass is actually running. If it stops (menus, loads), the game's lamps come back within 3 frames.
@@ -1408,7 +1940,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.3.9 - 2026-11-20
 
-- **0.3.8 result:** still flickering (second tester video). Frames 300â€“303 show dark, smoke-shaped patches on the walkway floor that change every frame. 0.3.8 fixed a real but different problem in the glass pass.
+- **0.3.8 result:** still flickering (second tester video). Frames 300–303 show dark, smoke-shaped patches on the walkway floor that change every frame. 0.3.8 fixed a real but different problem in the glass pass.
 - **Fixed (likely): GI flickering under smoke.** The "last frame's image" that GI rays read since 0.3.3 is captured after the game blends in transparent things, so the smoke was baked into it. A GI ray from the floor that hit a nearby surface behind the smoke read the smoke's dark, animated colour instead of the surface's light. The GI then flickered with the smoke.
 - **The fix:** pixels covered by transparency (smoke, glass, effects) are now marked unusable in that image, using the game's own transparency coverage. GI rays that land there use normal hit shading instead. Neon signs are opaque, so they still light things.
 - **Check in-game:** the same walkway. The floor under the smoke should be steady. Numpad 1 (GI off) shows whether any flicker that remains comes from the GI.
@@ -1435,7 +1967,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **New: glowing materials light the world even off screen.** The 0.3.5 F8 dumps showed where the game keeps a material's glow:
   - a 32-byte block at the start of its material record: strength, exposure offset, flags and tint colour;
   - a glow texture in slot +24 of its texture set. A plain wall has all of that empty.
-- Rays (GI, reflections, thin glass) that hit a glowing material now get its light: tint Ã— glow texture Ã— strength. Neon signs behind you or around a corner light the floor and walls and show in reflections.
+- Rays (GI, reflections, thin glass) that hit a glowing material now get its light: tint × glow texture × strength. Neon signs behind you or around a corner light the floor and walls and show in reflections.
 - **Strength model:** the game keeps glowing signs at a constant on-screen brightness whatever the camera's exposure ("adaptive emittance"), so by default the plugin does the same: 2^(exposure offset) on screen.
   - `iEmissiveModel=1` uses the absolute value instead (luminous emittance).
   - `fEmissiveScale` sets the brightness; 0 = off.
@@ -1505,14 +2037,14 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.3.0 - 2026-11-20
 
 - **New: ray-traced global illumination (Phase 3 start).** The game's indirect ("bounce") light comes from baked probes. It's now replaced by ray-traced light:
-  - Every 2Ã—2 pixel block sends one ray into the hemisphere above the surface.
+  - Every 2×2 pixel block sends one ray into the hemisphere above the surface.
   - Where the ray lands is lit the same way reflection hits are: the sun (with shadow), the game's own lamps (with shadows), plus half of the game's own ambient as a cheap second bounce.
   - Rays that reach the open sky see the game's ambient.
   - The result is accumulated over 16 frames (reprojected with last frame's camera, reset where the surface changed) and smoothed with an edge-aware filter.
   - It goes into the game's own indirect-diffuse target, so it combines with the rest of the game's lighting (AO, materials) as before.
 - **Intense by default, as asked:** `fGIStrength=2.0` (1 = physically based). Lamps and sunlit floors should visibly bleed colour onto nearby walls and ceilings, and corners and spaces away from lights should get darker than the game's flat probe light.
 - **Keys and settings:**
-  - **Numpad 1** cycles GI on â†’ debug (GI light alone on grey surfaces) â†’ off (the game's own GI), for A/B.
+  - **Numpad 1** cycles GI on → debug (GI light alone on grey surfaces) → off (the game's own GI), for A/B.
   - New in StarfieldRT.ini: `iGI`, `fGIStrength`, `fGIBounce`, `iGIRayLength`, `iGIHistoryFrames`, `fGIFilterRadius`, `iGITraceScale`, `iGIKey`.
 - **Check in-game:**
   - Compare Numpad 1 on and off in Neon and outdoors.
@@ -1529,7 +2061,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **Fixed: NPCs and the player missing from RT reflections (and RT shadows) in Neon.** Skinned characters go into the RT scene only when the plugin knows the camera position, and at this location the build step can't find the camera constants (the same reason the F8 probe failed). So no character was ever added there. The build now uses the copy of those constants in the scene table, which also turns on the normal distance culling there.
 - **0.2.65 result:** the metal "window" gets RT (metal 0.98, roughness 0.17, RT applied). The "mapping" look you see is part of the material itself, most likely a fake-interior or screen effect drawn into its colour, not a reflection. Leaving that as is.
-- **Check in-game:** NPCs and your character (in third person) should now show in floor and glass reflections at Neon. The log should show `skinned characters: N candidates â€¦ M in the RT scene` every ~10 seconds.
+- **Check in-game:** NPCs and your character (in third person) should now show in floor and glass reflections at Neon. The log should show `skinned characters: N candidates … M in the RT scene` every ~10 seconds.
 
 ## 0.2.65 - 2026-11-20
 
@@ -1542,7 +2074,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **0.2.63 result:** save loads worked, and the F8 dumps answered the smoke question. The reflective smoke sheet uses **material 0**, the game's blank default material (LOD dword 0, all-zero entry, flags 0). Flags 0 read as "see-through", so the plugin tagged it as glass. The real window uses a normal material (family 13) and was found through the fallback that hits any object in front of the wall.
 - **Fixed: no more reflections on smoke and haze.** Anything on material 0 now gets its own ray mask (effects, 0x04). Reflection and glass rays skip it. The "any object in front of the wall" fallback skips it too, so windows still reflect and smoke doesn't.
 - Sun shadows are unchanged: they still include these meshes, as before.
-- **Check in-game:** the yellow haze and the walkway smoke sheet should no longer reflect, and windows should. With Numpad 4 â†’ debug view, smoke shows magenta (no reflection) and windows yellow or white.
+- **Check in-game:** the yellow haze and the walkway smoke sheet should no longer reflect, and windows should. With Numpad 4 → debug view, smoke shows magenta (no reflection) and windows yellow or white.
 
 ## 0.2.63 - 2026-11-20
 
@@ -1559,19 +2091,19 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **Fixed: F8 probe did nothing in interiors like Neon.** The probe runs inside the sun-shadow step, and there that step can't find the camera constants (`sun shadows: skipped: PerSceneConstants not found`), so the probe was never recorded. It now falls back to the copy of the camera constants in the scene table. RT sun shadows are unchanged there (still off).
 - **Why now:** to filter out the odd see-through shape in the Neon walkway that picks up a reflection, we need its material, and F8 logs the material of whatever is at the screen centre.
-- **Check in-game:** press F8 on the shape and on a normal window. Each press should log `PROBE primary ray HIT â€¦` and `PROBE   primary hit material: â€¦`.
+- **Check in-game:** press F8 on the shape and on a normal window. Each press should log `PROBE primary ray HIT …` and `PROBE   primary hit material: …`.
 
 ## 0.2.60 - 2026-11-20
 
 - **Fixed (likely): flickering game-light reflections (0.2.58).** Two causes:
-  - The game rewrites its light list into a rotating memory ring every frame. The plugin kept the list's address and read it later from another thread, sometimes after the ring had reused that memory for other data. Now the game's own lighting command list copies the lights into the plugin's own buffers the moment it binds them. The GPU runs lighting â†’ copy â†’ reflections in order, so reflections always read a complete, current copy.
+  - The game rewrites its light list into a rotating memory ring every frame. The plugin kept the list's address and read it later from another thread, sometimes after the ring had reused that memory for other data. Now the game's own lighting command list copies the lights into the plugin's own buffers the moment it binds them. The GPU runs lighting → copy → reflections in order, so reflections always read a complete, current copy.
   - When a thread reused the same descriptor table on a later frame, the plugin skipped it as "already seen". The lights then counted as too old and switched off for a frame. Now every bind is checked, with a quick three-lookup test.
 - **Check in-game:** the same spots should no longer flicker. If they still do, press Numpad 5 (game lights off). If the flicker stops, it's still the lights; if not, it's something else (send a short video).
 
 ## 0.2.59 - 2026-11-20
 
 - **Fixed: GPU hang on save load (0.2.58).** The log shows the GPU stopped inside the thin-glass reflection pass right as the save started loading. The main reflection pass already pauses while the scene loads, because geometry is being freed and rebuilt then, but the thin-glass pass didn't, so it traced into freed geometry. It now pauses during loads too, and it only uses the current frame's ray-tracing scene, never an older one.
-- The game-lights code from 0.2.58 found the light list correctly on the first try (`[L] light table seen â€¦ lights at +3`); this crash wasn't caused by it.
+- The game-lights code from 0.2.58 found the light list correctly on the first try (`[L] light table seen … lights at +3`); this crash wasn't caused by it.
 - **Check in-game:** load the same save. It should load without crashing. Then check the 0.2.58 lamp lighting in reflections (Numpad 5 toggles it).
 
 ## 0.2.58 - 2026-11-20
@@ -1602,7 +2134,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.2.54 - 2026-11-19
 
-- **0.2.53 result:** still no RT at the new location (`no TLAS this frame`). The log answered the question: the RT build pass's compute root table 1 there is a handle in **no CBV/SRV/UAV heap** (0xc5678aâ€¦, the sampler-heap range), so that pass doesn't bind the scene table at this location. The fallback did kick in, but the scene table **moves to a new heap slot every frame** (indices 64517, 68613, 72197, 74536 â€¦). The remembered one was a frame old, its slots already reused, so the build still failed.
+- **0.2.53 result:** still no RT at the new location (`no TLAS this frame`). The log answered the question: the RT build pass's compute root table 1 there is a handle in **no CBV/SRV/UAV heap** (0xc5678a…, the sampler-heap range), so that pass doesn't bind the scene table at this location. The fallback did kick in, but the scene table **moves to a new heap slot every frame** (indices 64517, 68613, 72197, 74536 …). The remembered one was a frame old, its slots already reused, so the build still failed.
 - **Fixed (likely):** the plugin keeps a ring of every distinct root-table-1 handle the game binds (compute and graphics). When the build pass's own table 1 isn't the scene table, it uses the newest recently bound one that holds the scene table right now (instances at +2, 96-byte records), so it's from the same frame.
 - **Check in-game:** at the same location, RT shadows and reflections should work, and with them thin-glass reflections (Numpad 4) and F8. The log line `using the scene table recently bound by another pass` confirms the fallback.
 
@@ -1677,7 +2209,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.2.44 - 2026-11-19
 
-- **0.2.43 result:** F8 no longer crashes. Thin glass has no RT reflection yet (expected). The F8 probe's grid found 2-triangle, 4 m panels (mesh 3553, material 281) that are **in the ray-tracing scene but invisible on screen**, and they **block RT sunlight** from 0.2â€“7.5 m away. Those are window panes. Their material flags (+108) are **0x12**, while solid geometry next to them has **0x11**. So glass is in the RT scene, and it has been treated as a solid wall by every shadow and reflection ray.
+- **0.2.43 result:** F8 no longer crashes. Thin glass has no RT reflection yet (expected). The F8 probe's grid found 2-triangle, 4 m panels (mesh 3553, material 281) that are **in the ray-tracing scene but invisible on screen**, and they **block RT sunlight** from 0.2–7.5 m away. Those are window panes. Their material flags (+108) are **0x12**, while solid geometry next to them has **0x11**. So glass is in the RT scene, and it has been treated as a solid wall by every shadow and reflection ray.
 - **New (glass step 3, part 1): glass is separated in the RT scene.** When the RT scene is built, standard materials with flags bit 0 clear are tagged as glass (instance mask 0x02; everything else 0x01). Sun-shadow and reflection rays only hit mask 0x01, so **sunlight now passes through windows** and reflections no longer hit invisible panes. The glass stays in the scene for the upcoming glass-reflection pass.
 - The TLAS log line now counts the instances tagged as glass. **Numpad 7** toggles the separation live (`[RT] bGlassSeparate=1`, `iGlassSeparateKey=103`), to compare shadows through windows.
 - **Check in-game:** stand where sunlight comes through a window. The patch of light on the floor should now appear, and pressing Numpad 7 should make it disappear again. Watch for anything solid that suddenly stops casting an RT shadow: that would mean the glass flag is wrong for it (press Numpad 7 to confirm).
@@ -1710,7 +2242,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **0.2.38 result (G1 survey):** glass is drawn in two places.
   1. **DeferredGBufferTranslucent** writes "thick" glass into the main G-buffer: the same albedo, normal and material textures the RT reflections read. So that glass gets an RT reflection.
-  2. **MomentBasedOITRenderTransparency** then draws the see-through layer (ExecuteIndirect, into a full-res RGBA16 target that CompositeMomentBasedOIT blends into the scene). It samples the game's reflection-probe cube array at root table 4, slot +7: the same 256Ã—256, 198-face, 7-mip array the opaque scene uses.
+  2. **MomentBasedOITRenderTransparency** then draws the see-through layer (ExecuteIndirect, into a full-res RGBA16 target that CompositeMomentBasedOIT blends into the scene). It samples the game's reflection-probe cube array at root table 4, slot +7: the same 256×256, 198-face, 7-mip array the opaque scene uses.
 
   That is why the doors showed both reflections, and why thin glass shows only the game's.
 - **New (G2): the game's probe reflection is hidden on glass.** While MomentBasedOITRenderTransparency records, each table-4 block it binds gets slot +7 rewritten to point at a black cube array of the same shape. The pass has its own table blocks (two, alternating per frame), so only glass and other see-through draws are affected. Water, particles and solid surfaces keep the probes.
@@ -1743,32 +2275,32 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.2.35 - 2026-11-19
 
-- **0.2.34 result:** GPU hang after about 1.5 minutes in the crowded area (Frame Generation off). Unlike the earlier Frame Generation hangs, this time DRED showed the GPU stopped inside the plugin's own command list, at the first **skinned-character BLAS build** (right after the skinning dispatches and their barrier). Reflections cost 0.8â€“1.1 ms at medium (was 2.2â€“3.0 ms at full resolution), so the half-resolution tracing works.
+- **0.2.34 result:** GPU hang after about 1.5 minutes in the crowded area (Frame Generation off). Unlike the earlier Frame Generation hangs, this time DRED showed the GPU stopped inside the plugin's own command list, at the first **skinned-character BLAS build** (right after the skinning dispatches and their barrier). Reflections cost 0.8–1.1 ms at medium (was 2.2–3.0 ms at full resolution), so the half-resolution tracing works.
 - **Fixed: hang building character BLASes.** A character's triangle indices were read straight from the game's shared index pool, using mesh information from three frames earlier. If that character's mesh streamed or changed in between, the indices could point past the vertices the plugin had written. D3D12 leaves that undefined, and on NVIDIA it can hang the GPU. The skinning pass now copies each character's indices into the plugin's own buffer, clamped to the vertex count, and the BLAS is built from that copy. A garbage mesh scale now also collapses the mesh to a point instead of producing NaN positions.
 - **Changed: reflections default to High** (one ray per pixel, characters within 30 units). Shadows were already High. Existing ini files keep their value: set `iReflectionQuality=3` (the new ini in the mod folder already has it).
 - **Check in-game:** the same crowded area for several minutes, with Frame Generation still off.
 
 ## 0.2.34 - 2026-11-19
 
-- **0.2.33 result (Frame Generation off):** no hang in the crowded area. VRAM peaked at 10.6 of 15.2 GB (69%), so memory pressure is ruled out, and the hangs point at a Frame Generation interaction (to be revisited). Frames were 19â€“20 ms: plugin ~5 ms (reflections 2.2â€“3.0, TLAS 1.2, shadow rays 1.0â€“1.4, filter 0.2). Glass windows show no RT reflections, because glass is drawn in a later transparent pass that the plugin doesn't touch yet. On a flat wall the RT reflection ended in a hard **circle**.
+- **0.2.33 result (Frame Generation off):** no hang in the crowded area. VRAM peaked at 10.6 of 15.2 GB (69%), so memory pressure is ruled out, and the hangs point at a Frame Generation interaction (to be revisited). Frames were 19–20 ms: plugin ~5 ms (reflections 2.2–3.0, TLAS 1.2, shadow rays 1.0–1.4, filter 0.2). Glass windows show no RT reflections, because glass is drawn in a later transparent pass that the plugin doesn't touch yet. On a flat wall the RT reflection ended in a hard **circle**.
 - **Fixed: the circle.** Very faint reflections were cut off at a hard threshold. The reflection weight follows the viewing angle, so on a flat wall the threshold traced a circle: RT inside, nothing outside. Faint reflections now fade smoothly to the game's value, and the threshold in replace mode is halved (0.01), so flat walls reflect all the way out.
-- **Faster: half-resolution reflection tracing.** Medium and low quality trace one ray per 2Ã—2 pixels (the traced pixel rotates every frame) and upsample. The upsample weights each sample against every full-resolution pixel's own normal, distance and roughness, so object edges stay sharp. Expect roughly half the reflection cost or less.
-- **New: quality levels** (`[RT] iReflectionQuality`, `iShadowQuality`: 0 off, 1 low, 2 medium, 3 high, 4 ultra, âˆ’1 custom):
+- **Faster: half-resolution reflection tracing.** Medium and low quality trace one ray per 2×2 pixels (the traced pixel rotates every frame) and upsample. The upsample weights each sample against every full-resolution pixel's own normal, distance and roughness, so object edges stay sharp. Expect roughly half the reflection cost or less.
+- **New: quality levels** (`[RT] iReflectionQuality`, `iShadowQuality`: 0 off, 1 low, 2 medium, 3 high, 4 ultra, −1 custom):
 
   | | Low | Medium | High | Ultra |
   |---|---|---|---|---|
-  | Reflections | 1 ray / 2Ã—2 px, 1000 units, no sun shadows in reflections, 16 character parts within 10 | 1 / 2Ã—2, 2000, shadows, 32 within 20 | 1 / px, 3000, 48 within 30 | 1 / px, 6000, 64 within 40 |
+  | Reflections | 1 ray / 2×2 px, 1000 units, no sun shadows in reflections, 16 character parts within 10 | 1 / 2×2, 2000, shadows, 32 within 20 | 1 / px, 3000, 48 within 30 | 1 / px, 6000, 64 within 40 |
   | Shadows | 1 ray, 1000 units | 2 rays, 1500 | 4 rays, 2000 (the previous default) | 8 rays, 3000, full resolution |
 
-  The defaults are reflections **Medium** and shadows **High**. With âˆ’1 the individual settings apply as before (new for reflections: `iReflectionTraceScale`, `bReflectionHitShadows`).
-- The log prints the active levels at startup (`quality: reflections â€¦ shadows â€¦`).
+  The defaults are reflections **Medium** and shadows **High**. With −1 the individual settings apply as before (new for reflections: `iReflectionTraceScale`, `bReflectionHitShadows`).
+- The log prints the active levels at startup (`quality: reflections … shadows …`).
 - **Test:** the same wall: the circle should be gone. Compare frame time and the `PERF reflections` line with 0.2.33 (Medium should be clearly cheaper), and check that edges in reflections don't look jagged at half resolution. If you like, try `iReflectionQuality=3` for comparison.
 
 ## 0.2.33 - 2026-11-19
 
-- **0.2.32 result:** characters joined the RT scene (up to 176 skinned instances within 30 units, 64 in the scene, about 200,000 skinned BLAS builds in 3 minutes). After running around a crowded area: a GPU hang. It had the same signature as the load hangs: only Frame Generation's lists unfinished, none of the plugin's. The frame took about 23 ms, and reflections cost 3.0â€“3.7 ms GPU.
-- **Every hang so far** (0.2.6, 0.2.9â€“0.2.11, 0.2.22, 0.2.29, 0.2.32) happened under heavy GPU load (loads, crowds) and showed only Frame Generation waiting. The tester will now test with **Frame Generation off**, to tell an FG interaction apart from plugin bugs; FG is to be revisited later.
-- **New diagnostic: VRAM.** Every 600 frames the log prints local video memory used against the OS budget (and the peak), plus once more when the device is removed: `VRAM (â€¦): X of Y MB budget used (Z%), peak â€¦`. If the use approaches the budget before a hang, memory pressure is the cause.
+- **0.2.32 result:** characters joined the RT scene (up to 176 skinned instances within 30 units, 64 in the scene, about 200,000 skinned BLAS builds in 3 minutes). After running around a crowded area: a GPU hang. It had the same signature as the load hangs: only Frame Generation's lists unfinished, none of the plugin's. The frame took about 23 ms, and reflections cost 3.0–3.7 ms GPU.
+- **Every hang so far** (0.2.6, 0.2.9–0.2.11, 0.2.22, 0.2.29, 0.2.32) happened under heavy GPU load (loads, crowds) and showed only Frame Generation waiting. The tester will now test with **Frame Generation off**, to tell an FG interaction apart from plugin bugs; FG is to be revisited later.
+- **New diagnostic: VRAM.** Every 600 frames the log prints local video memory used against the OS budget (and the peak), plus once more when the device is removed: `VRAM (…): X of Y MB budget used (Z%), peak …`. If the use approaches the budget before a hang, memory pressure is the cause.
 - **Lighter character defaults:** `iSkinnedRadius=20` (was 30) and `iSkinnedMax=32` (was 64), roughly half the per-frame skinning and BLAS work.
 - **Test:** turn Frame Generation off in the game's settings, then run around the same crowded area and look at NPCs in reflections. Send the log either way: it shows whether it hangs without FG and how close VRAM gets to the budget.
 
@@ -1781,15 +2313,15 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
   - Each frame a compute pass poses each slot's vertices exactly the way the game's vertex shader does: up to 8 bones per vertex from the bone-weight stream (mesh +28) and the instance's bone matrices (global table +9). Characters the game has already posed (LOD position handle bit 30) are copied as they are.
   - A fast BLAS is rebuilt from the posed vertices every frame, so animation is followed exactly.
   - Characters appear in reflections and now also **cast RT sun shadows**. The game's own character shadows are still drawn, so edges may look slightly darker where both overlap.
-  - The log prints `skinned characters: N candidates â€¦, M in the RT scene` about every 10 s.
-- **Sharper reflected textures: ray cones.** The texture detail level at a ray hit used to be a guess from distance alone, far too blurry up close. It now comes from the ray's real footprint (screen-pixel angle Ã— distance travelled, widened by roughness) and the hit triangle's own texel density, as in "Improved Shader and Texture Level of Detail Using Ray Cones" (2021). Near reflections now use full-resolution textures.
+  - The log prints `skinned characters: N candidates …, M in the RT scene` about every 10 s.
+- **Sharper reflected textures: ray cones.** The texture detail level at a ray hit used to be a guess from distance alone, far too blurry up close. It now comes from the ray's real footprint (screen-pixel angle × distance travelled, widened by roughness) and the hit triangle's own texel density, as in "Improved Shader and Texture Level of Detail Using Ray Cones" (2021). Near reflections now use full-resolution textures.
 - **Less glossy blur:** `fReflectionBlurPx` now defaults to 10 (was 16), so near-mirror surfaces stay crisper.
 - Known limit: a reflected character is lit using its resting-pose surface direction, so lighting on moving limbs may be slightly off. Their shape is exact.
 - **Test:** stand near NPCs on a shiny floor or by a glossy wall (the Trident pillar area works): they should now appear in the reflection and move with their animation. Watch for frame-time changes (the `PERF reflections` and `PERF RT` lines, and the new `skinned characters` line), flicker, or characters' RT shadows looking wrong. Also check reflected textures look sharper (posters, floor patterns).
 
 ## 0.2.31 - 2026-11-19
 
-- **0.2.30 result:** no crash on load. The TLAS buffers were resized only 3 times during the load (was dozens), which confirms the 0.2.29 hang theory. Glossy reflections were "better", and cost **1.6â€“2.2 ms GPU** indoors. The game's own cubemap reflection still showed through on the Trident poster.
+- **0.2.30 result:** no crash on load. The TLAS buffers were resized only 3 times during the load (was dozens), which confirms the 0.2.29 hang theory. Glossy reflections were "better", and cost **1.6–2.2 ms GPU** indoors. The game's own cubemap reflection still showed through on the Trident poster.
 - **New: RT replaces the game's reflections everywhere** (`[RT] bReplaceGameReflections=1`, the default). The game's cubemap reflection used to show in three places; now:
   - **Rough surfaces:** they get glossy RT reflections, with no more cross-fade to the cubemap above roughness 0.45.
   - **Very faint reflections:** pixels below a 0.02 weight get no reflection instead of the game's.
@@ -1801,17 +2333,17 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.2.30 - 2026-11-19
 
 - **0.2.29 result:** a GPU hang about 15 s into a save load. RT shadows and reflections were both paused for the load the whole time, so the new glossy reflections weren't running. DRED again showed none of the plugin's command lists unfinished, only Frame Generation's waiting.
-- **Likely cause, found:** right before this hang, and before the 0.2.22 load hang, the TLAS buffers were reallocated several times a second (`TLAS buffers for 241664 â€¦ 248832 instances`). Their size followed the instance-record count, which rises 1,024 at a time while a scene streams in. Each step allocated about 110 MB of new GPU memory, and every replaced set is kept for 30 frames in case the GPU still uses it, so close to 1 GB was in flight at once during the load.
-- **Fixed:** the TLAS buffers now grow by 1.5Ã— at a time, rounded up to 16,384 instances, so a whole load causes only a handful of reallocations.
+- **Likely cause, found:** right before this hang, and before the 0.2.22 load hang, the TLAS buffers were reallocated several times a second (`TLAS buffers for 241664 … 248832 instances`). Their size followed the instance-record count, which rises 1,024 at a time while a scene streams in. Each step allocated about 110 MB of new GPU memory, and every replaced set is kept for 30 frames in case the GPU still uses it, so close to 1 GB was in flight at once during the load.
+- **Fixed:** the TLAS buffers now grow by 1.5× at a time, rounded up to 16,384 instances, so a whole load causes only a handful of reallocations.
 - Glossy reflections (0.2.29) are unchanged and still need their first in-game test.
-- **Test:** load a save a few times, including moving straight after loading. In the log, the `TLAS buffers for â€¦` lines should now be few and far apart. Then test the reflections as described under 0.2.29.
+- **Test:** load a save a few times, including moving straight after loading. In the log, the `TLAS buffers for …` lines should now be few and far apart. Then test the reflections as described under 0.2.29.
 
 ## 0.2.29 - 2026-11-19
 
 - **0.2.28 feedback:** at the Trident pillar, the game's own reflection showed up on top of the RT one ("in the way"), and the smooth-ish floor panel outside became far too mirror-like. Starfield has no screen-space reflections, so the "game reflection" there is its cubemap. Both problems come from every RT ray being a perfect mirror:
-  - On medium-rough surfaces, the 0.35â€“0.6 fade cross-faded a sharp RT mirror image with the game's blurry cubemap image, so both showed at once (ghosting).
+  - On medium-rough surfaces, the 0.35–0.6 fade cross-faded a sharp RT mirror image with the game's blurry cubemap image, so both showed at once (ghosting).
   - A somewhat rough floor got a sharp, bright mirror where it should get a soft, dim reflection. Ray hits also skipped the game's specular occlusion.
-- **New: glossy RT reflections (step R5's core).** Each pixel now traces one ray scattered the way that surface's roughness scatters light (GGX visible-normal sampling, a new pattern every frame). A second pass filters the samples with an edge-aware blur that respects depth, normals and roughness, with radius âˆ âˆšroughness (`[RT] fReflectionBlurPx=16`), then composites. Smooth surfaces stay sharp, rougher ones blur naturally, and the cross-fade to the game's reflection moves up to roughness **0.45â€“0.7** (was 0.35â€“0.6).
+- **New: glossy RT reflections (step R5's core).** Each pixel now traces one ray scattered the way that surface's roughness scatters light (GGX visible-normal sampling, a new pattern every frame). A second pass filters the samples with an edge-aware blur that respects depth, normals and roughness, with radius âˆ √roughness (`[RT] fReflectionBlurPx=16`), then composites. Smooth surfaces stay sharp, rougher ones blur naturally, and the cross-fade to the game's reflection moves up to roughness **0.45–0.7** (was 0.35–0.6).
 - **Ray hits now get specular occlusion** (the standard AO-based term) instead of plain AO, so creases and floors near walls reflect less.
 - Expect some fine grain on rough surfaces, settling as DLSS accumulates. Temporal accumulation is the next quality step.
 - **Test:** the same two spots (pillar and outdoor floor panel), F2 off/on: the double image at the pillar should be gone and the floor should look soft rather than mirror-like. Check for grain or shimmer while moving, and send screenshots plus the `PERF reflections` lines.
@@ -1819,8 +2351,8 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.2.28 - 2026-11-19
 
 - **0.2.27 result:** RT reflections work and blend in. Outdoors, a smooth floor panel near the transit entrance now mirrors the buildings and tower, where the game showed only a vague sheen. But indoors (the Trident pillar) they came out **darker than the game's** and hard to see. They also cost a lot: **2.6 ms GPU indoors, 7.8 ms outdoors**. No crash.
-- **Fixed: reflected objects were too dark.** Reflected objects were lit by the game's probe light times their texture colour. The probe light is the light leaving the surfaces the probe captured, so it already contains their colour, and the texture colour was counted twice: roughly 2â€“3Ã— too dark. `fReflectionProbeAmbient` now defaults to **2.5** (was 1.0) to make up for it.
-- **New: live brightness keys.** **PageUp** / **PageDown** make reflected objects brighter or darker (Ã—1.25 per press, probe light and sun together). The log prints the new `fReflectionProbeAmbient`; put that value in the ini to keep it. Keys: `[Debug] iReflectionBrighterKey=33`, `iReflectionDarkerKey=34`.
+- **Fixed: reflected objects were too dark.** Reflected objects were lit by the game's probe light times their texture colour. The probe light is the light leaving the surfaces the probe captured, so it already contains their colour, and the texture colour was counted twice: roughly 2–3× too dark. `fReflectionProbeAmbient` now defaults to **2.5** (was 1.0) to make up for it.
+- **New: live brightness keys.** **PageUp** / **PageDown** make reflected objects brighter or darker (×1.25 per press, probe light and sun together). The log prints the new `fReflectionProbeAmbient`; put that value in the ini to keep it. Keys: `[Debug] iReflectionBrighterKey=33`, `iReflectionDarkerKey=34`.
 - **Faster: no rays where the reflection is too faint to see.** Where the game's own reflection weight is below `fReflectionMinWeight=0.045` (for example matte or non-metal surfaces seen head-on), the game's reflection is kept and no ray is traced. Lower it to give more surfaces RT reflections, at more cost.
 - **Test:** at the Trident pillar and outdoors, toggle F2 (off/on) and use PageUp/PageDown until the reflections look as bright as the game's but sharper. Send the final `fReflectionProbeAmbient` from the log, screenshots, and the new `PERF reflections` numbers (indoors and outdoors).
 
@@ -1828,12 +2360,12 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **0.2.26 result (R3 passed):** reflections showed the right textures in the right places (floor tiles and arches in the Trident pillar, sushi adverts in a glossy ceiling panel). No crash. Reflected texture edges look slightly blocky.
 - **New, RT reflections step R4: real RT reflections, on by default** (`[RT] iReflections=1`). On smooth surfaces they replace the game's cubemap reflection, weighted exactly the way the game weights its own (decoded from `Indirect#0`):
-  - **Same surface response:** the game's split-sum weight is recomputed per pixel: Fresnel from albedo and metalness (`F0 = lerp(0.04, albedo, metal)`, roughness-aware), times the game's BRDF lookup texture, times its exposure (PerScene rows 311â€“312). Matte surfaces get faint reflections, metal and glass strong ones.
+  - **Same surface response:** the game's split-sum weight is recomputed per pixel: Fresnel from albedo and metalness (`F0 = lerp(0.04, albedo, metal)`, roughness-aware), times the game's BRDF lookup texture, times its exposure (PerScene rows 311–312). Matte surfaces get faint reflections, metal and glass strong ones.
   - **Rough surfaces fade back to the game's own reflection** between roughness `fReflectionFadeStart=0.35` and `fReflectionFadeEnd=0.6`. A single mirror ray can't do blurry reflections yet (that's R5).
   - **Lighting in the game's units:** the plugin copies the game's reflection value out first and divides out the weight, which leaves the brightness of the game's probe in that direction. Rays that hit nothing use exactly that, so the sky and distant views match the game. Reflected objects are lit by that probe light (`fReflectionProbeAmbient=1.0`) plus the sun with a shadow ray, scaled to the game's exposure (`[Debug] fReflectionSunIntensity=1.0`).
   - Skin and hair-like materials keep the game's reflection.
-- **F2 now cycles:** off (game reflections) â†’ **RT reflections on** â†’ the four debug views â†’ off.
-- **PERF:** a new log line, `PERF reflections (â€¦): x ms GPU`, about every 600 frames.
+- **F2 now cycles:** off (game reflections) → **RT reflections on** → the four debug views → off.
+- **PERF:** a new log line, `PERF reflections (…): x ms GPU`, about every 600 frames.
 - **Test:** compare off and on with F2 at the Trident pillar, a shiny floor and somewhere outdoors. Check that reflections look plausible: not too bright or dark against the game's, nothing wrong on matte walls or characters, no flicker. Send screenshots of each pair and the log (the PERF reflections line gives the cost). If reflected objects look too dark, raise `fReflectionProbeAmbient`; if sunlit ones are too bright or dull, change `fReflectionSunIntensity`.
 
 ## 0.2.26 - 2026-11-19
@@ -1867,7 +2399,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **0.2.22 result:** a GPU hang about 0.4 s after a load finished (the tester started running right away). The R1 survey was not involved: it had already run once in the main menu and finished cleanly. The hang came right after RT shadows resumed from the load pause, with 984 BLAS builds still queued and the ray-traced scene still growing every few frames. This is the 0.2.11/0.2.12 load hang: the 1,000-build pause threshold let shadows resume too early.
 - **Fixed: RT shadows wait longer after a load.** The pause still starts above 1,000 queued builds or settling records. It now ends only after 90 frames in a row (about 1.5 s) with both under 200 and the ray-traced scene no longer growing. RT shadows will appear a little later after loads.
-- **R1 data so far:** the main-menu survey found `GatherIndirect` drawing one full-screen triangle into two 3440Ã—1440 R11G11B10 targets (indirect diffuse and probe specular, as expected). Table 4, where the G-buffer textures should be, showed no entries there, so an in-game F8 survey is still needed.
+- **R1 data so far:** the main-menu survey found `GatherIndirect` drawing one full-screen triangle into two 3440×1440 R11G11B10 targets (indirect diffuse and probe specular, as expected). Table 4, where the G-buffer textures should be, showed no entries there, so an in-game F8 survey is still needed.
 - **Test:** load a save a few times, including running straight after the load. Then look at something shiny and press **F8** once, and send the log.
 
 ## 0.2.22 - 2026-11-18
@@ -1882,7 +2414,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **The game's sun shadows are now off cleanly while RT is on: no flicker.** Mode 2 (`bReplaceGameSunShadows=2`, the sun cascade pass draws nothing) is the default again. It was dropped in 0.2.10 because it seemed to cause the Frame Generation crashes, but those came from the RT shadow pass itself and were fixed in 0.2.12. Tested with 0.2.20: the game's shadows were gone, no flicker, no crash.
 - **Removed:** the SceneShadowData patching from 0.2.11-0.2.20 (zeroing the cascade count in the lighting constants). It never worked every frame, which caused the flicker. Its queue and root-constant-buffer hooks are gone too. An old `bReplaceGameSunShadows=1` in an INI now acts as 2.
 - **F3** is back to its 0.2.5 job: cycling which shadow-map pass has its draws dropped (debugging only).
-- **Test:** RT on â†’ only RT shadows, no flicker; F11 off â†’ the game's shadows return. Check loads for crashes.
+- **Test:** RT on → only RT shadows, no flicker; F11 off → the game's shadows return. Check loads for crashes.
 
 ## 0.2.20 - 2026-11-18
 
@@ -1920,7 +2452,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.2.15 - 2026-11-18
 
 - **0.2.14 result:** no F3 setting removed the game's shadows. The log confirmed the SceneShadowData layout (row 64 = `4 4 15 0`: four cascades, focus mask 15) but showed only one or two patches per setting, at a different address each time, instead of one every frame. When the lighting binds its descriptor table, slot 1 still points at the **previous frame's** copy (the engine writes the descriptor afterwards, which D3D12 allows). So the plugin was patching data the GPU had already used.
-- **Fixed: patch when the engine creates the constant-buffer view.** A callback from the device's `CreateConstantBufferView` hook sees every CBV right after the engine has written that frame's data. Views of SceneShadowData size (1,072â€“1,536 bytes) whose row 64 looks right (cascade count 1â€“4, second field 1â€“8) get the selected fields zeroed (F3: cascades, focus mask, both, none). The table-bind check from 0.2.13 is removed.
+- **Fixed: patch when the engine creates the constant-buffer view.** A callback from the device's `CreateConstantBufferView` hook sees every CBV right after the engine has written that frame's data. Views of SceneShadowData size (1,072–1,536 bytes) whose row 64 looks right (cascade count 1–4, second field 1–8) get the selected fields zeroed (F3: cascades, focus mask, both, none). The table-bind check from 0.2.13 is removed.
 - **Test:** at the tree wall with RT on, press F4 (lit test), then F3 slowly. Note which setting removes the game's tree and ground shadows, and whether character shadows go with it. Send the log.
 
 ## 0.2.14 - 2026-11-18
@@ -1932,16 +2464,16 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.2.13 - 2026-11-18
 
 - **0.2.12 result:** no crashes over several loads with Frame Generation on. The load pause works: RT shadows paused at about 2,000 settling records and resumed about a second later. RT costs about 2.7 ms of GPU time at the tree wall (TLAS 1.27, rays 1.3, filter 0.14). The BlurY table-3 dump explained the 0.2.11 miss: slot 0 is the PerSceneConstants CBV (CBVs have no resource in the descriptor mirror, so they print as untracked), and slot 1 is a 16-byte SRV. BlurY's table 3 is laid out differently from the lighting's.
-- **New: the game's sun cascades are switched off where the lighting binds them.** On every `SetComputeRootDescriptorTable(3, â€¦)`, the plugin checks slot 1 for a CBV the size of SceneShadowData (1,072â€“1,536 bytes) whose row 64 looks like { cascade count 1â€“4, ?, focus mask, ? }. CBVs carry only a GPU address, so a new device hook on `CreateCommittedResource`, `CreatePlacedResource` and `CreateCommittedResource1` keeps a map of upload-heap buffers by GPU address range. The newest resource at an address wins; that's safe because the buffer is in use when it's patched. The plugin maps that buffer and sets the cascade count to 0, once per buffer address per frame, only while RT is on and the scene isn't loading. The shadow-map passes and the character focus shadows are untouched. The log shows the first candidate's row-64 values and whether it was patched.
+- **New: the game's sun cascades are switched off where the lighting binds them.** On every `SetComputeRootDescriptorTable(3, …)`, the plugin checks slot 1 for a CBV the size of SceneShadowData (1,072–1,536 bytes) whose row 64 looks like { cascade count 1–4, ?, focus mask, ? }. CBVs carry only a GPU address, so a new device hook on `CreateCommittedResource`, `CreatePlacedResource` and `CreateCommittedResource1` keeps a map of upload-heap buffers by GPU address range. The newest resource at an address wins; that's safe because the buffer is in use when it's patched. The plugin maps that buffer and sets the cascade count to 0, once per buffer address per frame, only while RT is on and the scene isn't loading. The shadow-map passes and the character focus shadows are untouched. The log shows the first candidate's row-64 values and whether it was patched.
 - **Test:** load in with Frame Generation on, go to the tree wall and press F4 (lit test). Only character shadows should remain. F11 (RT off) should bring the game's shadows back. Send the log.
 
 ## 0.2.12 - 2026-11-18
 
-- **0.2.11 result, and the cause narrowed down:** 0.2.11 crashed on load too, but its new method never ran (`SceneShadowData not found at table 3 + 1`). The game's shadows were untouched, yet the same hang happened. So the sun-shadow handling (0.2.6â€“0.2.11) was **not** the cause. A bisect with Frame Generation on settled it: with the **plugin disabled**, loads were fine; with the **plugin on but `iSunShadows=0`** (BLAS and TLAS still built, no rays traced), loads were fine too. The hang comes from the **RT shadow pass right after a load**.
+- **0.2.11 result, and the cause narrowed down:** 0.2.11 crashed on load too, but its new method never ran (`SceneShadowData not found at table 3 + 1`). The game's shadows were untouched, yet the same hang happened. So the sun-shadow handling (0.2.6–0.2.11) was **not** the cause. A bisect with Frame Generation on settled it: with the **plugin disabled**, loads were fine; with the **plugin on but `iSunShadows=0`** (BLAS and TLAS still built, no rays traced), loads were fine too. The hang comes from the **RT shadow pass right after a load**.
 - **Likely mechanism:** the shadow rays' leaf-transparency loop runs the alpha test (a texture fetch) on every leaf or cutout triangle a ray passes. Mid-load, the scene can briefly hold huge or misplaced shapes, and a ray can then cross thousands of such candidates. Across millions of rays, one frame takes seconds and Windows resets the GPU (TDR). The Frame Generation list is just what's queued behind.
 - **Fixed, three guards:**
   - **Bounded rays:** at most 64 alpha-tested candidates per shadow ray (256 for the F8 probe); past that, the ray counts as blocked.
-  - **RT shadows pause while the scene loads:** while more than 1,000 BLAS builds are queued or 1,000 records are settling, the shadow pass is skipped (the game's shadows show meanwhile). The log says "scene loading â€¦ paused" and "ready â€¦ resumed". After a load this usually lasts about a second.
+  - **RT shadows pause while the scene loads:** while more than 1,000 BLAS builds are queued or 1,000 records are settling, the shadow pass is skipped (the game's shadows show meanwhile). The log says "scene loading … paused" and "ready … resumed". After a load this usually lasts about a second.
   - **Sanity check on instances:** non-finite or absurd positions (over 1e6 units) and scales (over 1000) are left out of the TLAS.
 - **Diagnostic:** the first frame logs what's at BlurY's descriptor table 3, to locate `SceneShadowData` (the 0.2.11 method for removing the game's sun shadows found nothing at table 3 + 1).
 - **Test:** with Frame Generation on and the shipped ini (`iSunShadows=2` again), load in several times. Send the log. It should show the pause/resume lines and the table 3 dump.
@@ -1951,7 +2483,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **0.2.10 result:** it crashed after load again, the same GPU hang with only the Frame Generation list unfinished. The re-clear itself worked (one DSV re-cleared to 0, none unknown). Every version that touched the game's sun-shadow pass (dropping its draws, or re-clearing its maps) has hung at some point. The session that left it alone didn't. The tree shadows also shimmer (DLSS sub-pixel jitter across the fine leaf cut-outs); temporal accumulation is next.
 - **New default: the lighting ignores the game's sun cascades** (`bReplaceGameSunShadows=1`). The game's lighting shader reads its sun cascades from the `SceneShadowData` constants (cb1 space3, 1,072 bytes): 4 character focus shadows, then 4 sun cascades, then a row holding the cascade count and the focus-shadow mask. Compute passes share that descriptor table, so at BlurY the plugin finds this frame's copy (table 3 + 1), which lives in an upload heap, and sets the **cascade count to 0** before the GPU runs the lighting. Lighting then skips the sun cascades, while the shadow-map passes run untouched and character focus shadows stay. The game writes a fresh copy every frame, so turning RT off (F11) brings its shadows straight back. The first time, the log prints the row's original values to confirm the layout. Modes 2 (drop draws) and 3 (re-clear maps) remain available for comparison.
 - Side effect to watch: anything else that reads the sun cascades this frame (for example light shafts and fog) also loses them.
-- **Test:** with Frame Generation on, load in a few times. Then press F4 (lit test) at the tree wall: only character shadows should remain. Send the log. It should contain `SceneShadowData row 64 = â€¦`.
+- **Test:** with Frame Generation on, load in a few times. Then press F4 (lit test) at the tree wall: only character shadows should remain. Send the log. It should contain `SceneShadowData row 64 = …`.
 
 ## 0.2.10 - 2026-11-18
 
@@ -1966,7 +2498,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.2.9 - 2026-11-18
 
 - **0.2.8 feedback (screen recording):** the blur is fine for now. Three problems remain: shadows popping in and out, jitter, and background buildings without shadows.
-  - **Popping:** in consecutive video frames, a large block-shaped shadow on the wall changes shape. The 0.2.7 log explains it: standing still, about 25,000 BLASes stayed live, but 500â€“700 were rebuilt every 10 seconds. The game keeps rewriting mesh records as it streams level-of-detail data, and since 0.1.34 a changed record retired its BLAS at once. The object then had no ray-traced shape for at least half a second (settle time plus rebuild), so its shadow popped out and back in.
+  - **Popping:** in consecutive video frames, a large block-shaped shadow on the wall changes shape. The 0.2.7 log explains it: standing still, about 25,000 BLASes stayed live, but 500–700 were rebuilt every 10 seconds. The game keeps rewriting mesh records as it streams level-of-detail data, and since 0.1.34 a changed record retired its BLAS at once. The object then had no ray-traced shape for at least half a second (settle time plus rebuild), so its shadow popped out and back in.
   - **Jitter:** the soft-shadow sampling pattern was rotated every frame.
   - **Background buildings:** checked the game's lighting shader (TiledDeferredLight PSO 11809). It starts from the contact mask, where RT writes, and takes the `min` with its cascade lookups at every distance, with no distance fade. So the missing far shadows need a probe (below).
 - **Fixed: no more shadow pop-out on LOD streaming.** A mesh whose record changes keeps its current BLAS in the TLAS until the replacement (built after the record settles) is ready. The two are swapped in the same frame. Every BLAS is built from the plugin's own sanitized copy, so the old one stays valid. A mesh whose record disappears is still removed at once. The BLAS pool line logs how many replacement builds were queued.
@@ -1975,21 +2507,21 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.2.8 - 2026-11-18
 
-- **0.2.7 results:** RT shadows now fill in about 1â€“2 seconds after a load (was 30+ s). The plugin's CPU time while streaming dropped from 6â€“7 ms to 0.3â€“0.8 ms per frame, and BLAS GPU time while streaming from about 1.4 ms to about 0.1 ms. All ~24,600 BLASes (384 MB in 7 pool pages) were built within one log window, with no failures and no crash. At the tree wall RT adds about 2.1 ms of GPU time: TLAS 0.85, shadow rays 1.1, filter 0.15.
+- **0.2.7 results:** RT shadows now fill in about 1–2 seconds after a load (was 30+ s). The plugin's CPU time while streaming dropped from 6–7 ms to 0.3–0.8 ms per frame, and BLAS GPU time while streaming from about 1.4 ms to about 0.1 ms. All ~24,600 BLASes (384 MB in 7 pool pages) were built within one log window, with no failures and no crash. At the tree wall RT adds about 2.1 ms of GPU time: TLAS 0.85, shadow rays 1.1, filter 0.15.
 - **Sharper soft shadows by default:** `fSunAngularRadiusDeg=0.15` (was 0.27, the real sun's size) and `iSoftShadowMaxBlur=4` (was 6). Pure-RT shadows looked too blurry. These narrow every penumbra at no performance cost, a little crisper than real life. For finer detail inside the shadows (leaf gaps), `iSoftShadowScale=1` traces every pixel, for about 3 ms more.
 - **Test:** check the tree shadows on the wall again. If you want them even crisper, try `fSunAngularRadiusDeg=0.1`; for softer, 0.27.
 
 ## 0.2.7 - 2026-11-18
 
-- **0.2.6 session:** one launch crashed inside another mod, Shield-Count-Mod.dll, while it patched game code at startup. The next session hit a GPU hang (`DEVICE_HUNG`) after about 2Â½ minutes. DRED showed **none of the plugin's command lists unfinished**: only the DLSS frame generation list (`dlss_g`, not started) and the frame-pacing and present lists behind it. RT shadows were off at that moment, and about 3,000 BLAS builds were still queued. Not conclusively the plugin; testing with frame generation off would tell.
-- **Faster shadow fill-in after loads (BLAS memory pool).** Every BLAS used to get its own committed GPU buffer, a driver allocation per build. That cost 6â€“7 ms of CPU per frame while streaming and was why only 16 builds per frame were allowed, so the ~25,000 BLASes of New Atlantis took 30+ seconds to appear. BLASes now live in 64 MB pages carved by a best-fit free-list allocator (256-byte aligned, neighbouring free ranges merged). A retired BLAS's range goes back to its page only after 30 frames.
+- **0.2.6 session:** one launch crashed inside another mod, Shield-Count-Mod.dll, while it patched game code at startup. The next session hit a GPU hang (`DEVICE_HUNG`) after about 2½ minutes. DRED showed **none of the plugin's command lists unfinished**: only the DLSS frame generation list (`dlss_g`, not started) and the frame-pacing and present lists behind it. RT shadows were off at that moment, and about 3,000 BLAS builds were still queued. Not conclusively the plugin; testing with frame generation off would tell.
+- **Faster shadow fill-in after loads (BLAS memory pool).** Every BLAS used to get its own committed GPU buffer, a driver allocation per build. That cost 6–7 ms of CPU per frame while streaming and was why only 16 builds per frame were allowed, so the ~25,000 BLASes of New Atlantis took 30+ seconds to appear. BLASes now live in 64 MB pages carved by a best-fit free-list allocator (256-byte aligned, neighbouring free ranges merged). A retired BLAS's range goes back to its page only after 30 frames.
 - **Builds overlap on the GPU:** each build in a batch gets its own slice of a 32 MB scratch buffer, with one barrier at the end (or when the scratch wraps) instead of one after every build.
 - `[RT] iBlasBuildsPerFrame` now defaults to **64** (was 16). The log's BLAS section adds a pool line (pages, MB reserved, MB in use).
 - **Test:** load a save and watch how quickly RT shadows fill in. Send the log; the PERF lines show the CPU and BLAS cost while streaming. If you can, also try a session with DLSS frame generation off to see whether the hangs stop.
 
 ## 0.2.6 - 2026-11-18
 
-- **0.2.5 result:** the first F3 press, **ShadowMapInstance**, removed the game's sun shadows. The survey shows it drawing into a 4096Ã—4096 depth target: the sun cascades at the tester's shadow quality. GroupedDynamicShadowMap draws 2048Ã—2048 maps, likely local lights.
+- **0.2.5 result:** the first F3 press, **ShadowMapInstance**, removed the game's sun shadows. The survey shows it drawing into a 4096×4096 depth target: the sun cascades at the tester's shadow quality. GroupedDynamicShadowMap draws 2048×2048 maps, likely local lights.
 - **Fixed for real: RT now replaces the game's sun shadows.** While RT sun shadows are on (and `bReplaceGameSunShadows=1`), ShadowMapInstance's draw calls are dropped. The pass still runs, so its culling dispatches and the engine's state are untouched. The cascade maps stay empty (fully lit), and the RT shadow alone decides what's in sunlight. F11 still compares RT with the game's shadows. The `fMaxShadowDistance` change from 0.1.24 has been removed (it never worked) along with its `fGameSunShadowDistanceWithRT` setting.
 - **Tuned for pure RT:** with the game's shadows really gone, the soft shadows turned out too blurry, with tree shadows becoming soft blobs. The defaults had been tuned while the game's crisp shadows were still underneath. The sun size is now the real sun's angular radius, `fSunAngularRadiusDeg=0.27` (was 0.4), and the filter's largest radius is `iSoftShadowMaxBlur=6` (was 12). `iSoftShadowScale=1` traces at full resolution for the most detail.
 - **Test:** at the tree wall with RT on, tree shadows should have leaf detail again, softening only toward their far ends. Compare F11 (game) and F6 (hard RT). Watch for any shadow that's missing in RT but present in the game: things not in the ray-traced scene, like characters, are covered by the game's separate character shadows. Lamp and other local-light shadows should be unaffected.
@@ -2016,15 +2548,15 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.2.2 - 2026-11-18
 
-- **0.2.1 profiler results** (tree wall, 3440Ã—1440, DLSS): game shadows 17.8 ms/frame (56 fps). RT with hard shadows 19.5 ms (51 fps): shadow rays 2.1 ms, TLAS 0.9 ms. RT with soft shadows 23.5 ms (43 fps): shadow rays 5.5 ms, TLAS 0.9 ms, filter 0.2 ms. The leaf test costs about 0.25 ms. The plugin's CPU time is about 1.2 ms at rest but 6.5â€“7.8 ms per frame while geometry streams in.
-- **Faster: soft shadows trace at half resolution** (`[RT] iSoftShadowScale=2`). Pass 1 traces one sample (4 rays toward the sun's disc) per 2Ã—2 pixels, which is a quarter of the rays. Pass 2 runs at full resolution: each pixel reconstructs its own depth and upsamples the nearby samples, weighting them by bilinear distance and by how close their depth is. Shadow outlines therefore follow object edges at full resolution. The penumbra filter then runs in sample space. Set it to 1 for full-resolution tracing.
+- **0.2.1 profiler results** (tree wall, 3440×1440, DLSS): game shadows 17.8 ms/frame (56 fps). RT with hard shadows 19.5 ms (51 fps): shadow rays 2.1 ms, TLAS 0.9 ms. RT with soft shadows 23.5 ms (43 fps): shadow rays 5.5 ms, TLAS 0.9 ms, filter 0.2 ms. The leaf test costs about 0.25 ms. The plugin's CPU time is about 1.2 ms at rest but 6.5–7.8 ms per frame while geometry streams in.
+- **Faster: soft shadows trace at half resolution** (`[RT] iSoftShadowScale=2`). Pass 1 traces one sample (4 rays toward the sun's disc) per 2×2 pixels, which is a quarter of the rays. Pass 2 runs at full resolution: each pixel reconstructs its own depth and upsamples the nearby samples, weighting them by bilinear distance and by how close their depth is. Shadow outlines therefore follow object edges at full resolution. The penumbra filter then runs in sample space. Set it to 1 for full-resolution tracing.
 - **Faster: TLAS compaction.** The instance builder used to write and build all 262,144 instance slots, including inactive ones. It now packs only active instances to the front with an atomic counter and nulls the rest of the range. The TLAS is built over only the active count, read back 3 frames later, plus 25% headroom. The log's TLAS line shows the active count and how many descriptors were built. Shaders read the game's records through `InstanceID`, which still holds the record index.
 - **Fixed: profiler numbers after a toggle.** Frames recorded before an F11/F6/F7 toggle could still land in the next line's per-stage averages. That's why "RT off" showed shadow-ray time. Each frame is now tagged with its measurement window.
 - **Test:** same as 0.2.1. Stand at the tree wall for about 15 seconds each with soft shadows on, F6 (hard), and F11 (game shadows), then send the log. Also check whether the soft shadows look as good as in 0.2.0, and watch for blocky or flickering penumbra edges.
 
 ## 0.2.1 - 2026-11-18
 
-- **New: built-in profiler** (`[Debug] bProfiler=1`). The plugin writes GPU timestamps around each stage of its per-frame work: BLAS (geometry copies and builds), TLAS (instance descriptors and build), shadow rays (pass 1) and the soft filter (pass 2). It reads them back a few frames later without stalling, and also times its CPU work in the game's render thread and the whole frame. About every 10 seconds the log gets a line like `PERF RT mode 2 soft on alpha on (600 frames): frame 8.3 ms (120 fps) | plugin GPU: BLAS â€¦ + TLAS â€¦ + shadow rays â€¦ + soft filter â€¦ = â€¦ ms | plugin CPU â€¦ ms`. A new line starts whenever F11, F6 or F7 changes the state, so one toggle gives a direct before/after.
+- **New: built-in profiler** (`[Debug] bProfiler=1`). The plugin writes GPU timestamps around each stage of its per-frame work: BLAS (geometry copies and builds), TLAS (instance descriptors and build), shadow rays (pass 1) and the soft filter (pass 2). It reads them back a few frames later without stalling, and also times its CPU work in the game's render thread and the whole frame. About every 10 seconds the log gets a line like `PERF RT mode 2 soft on alpha on (600 frames): frame 8.3 ms (120 fps) | plugin GPU: BLAS … + TLAS … + shadow rays … + soft filter … = … ms | plugin CPU … ms`. A new line starts whenever F11, F6 or F7 changes the state, so one toggle gives a direct before/after.
 - Note: with RT off (F11), the BLAS and TLAS are still built every frame, so that state's frame time still includes them (the PERF line shows how much).
 - **Test:** stand somewhere typical (the tree wall is fine) and don't move for about 15 seconds in each of these: RT on with soft on (default), F6 off (hard shadows), F6 back on then F7 off (no leaf test), F11 off (game shadows). Then send the log.
 
@@ -2043,15 +2575,15 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **Cause:** BLAS builds read the game's vertex and index data directly. On a save load (and during heavy streaming) a mesh record can exist before its geometry has been uploaded. The build then reads garbage or unmapped memory, and out-of-range indices are undefined behaviour in DXR, which hung the GPU. The plugin's CPU-side checks can't see GPU data.
 - **Fixed, two layers:**
   - **Settle time:** a new or changed mesh record has to stay the same for 30 frames before its BLAS is built. A mesh whose record changes loses its old BLAS right away, so it never shows the wrong shape.
-  - **Sanitized copies:** a small compute pass (`shaders/CopyGeometry.hlsl`) copies each mesh's positions and indices into the plugin's own staging buffer (3 Ã— 32 MB ring), clamping every index into range. The BLAS is built from that copy, so the builder never touches the game's memory.
+  - **Sanitized copies:** a small compute pass (`shaders/CopyGeometry.hlsl`) copies each mesh's positions and indices into the plugin's own staging buffer (3 × 32 MB ring), clamping every index into range. The BLAS is built from that copy, so the builder never touches the game's memory.
 - After a save load, ray-traced shadows now take a second or two longer to appear while meshes settle. The log's mesh line shows how many are still "settling".
 - **Test:** load a save (a few times if you can), then play normally with travel and fast movement. If it crashes, send the log. The DRED section will show where.
 
 ## 0.1.33 - 2026-11-18
 
-- **0.1.32 test result:** loading a save works. The game then crashed with a GPU fault (nvlddmkm event 153) after about 4Â½ minutes, during heavy streaming: 7,299 meshes were queued for BLAS builds and the game's mesh table had grown from 32,768 to 41,984 slots. Holding streamed vertex buffers (0.1.31) wasn't enough. The log had no DRED report, because the once-per-frame check runs on the render thread, which stops once the GPU faults.
+- **0.1.32 test result:** loading a save works. The game then crashed with a GPU fault (nvlddmkm event 153) after about 4½ minutes, during heavy streaming: 7,299 meshes were queued for BLAS builds and the game's mesh table had grown from 32,768 to 41,984 slots. Holding streamed vertex buffers (0.1.31) wasn't enough. The log had no DRED report, because the once-per-frame check runs on the render thread, which stops once the GPU faults.
 - **New: GPU crash watchdog.** A background thread checks the device every 200 ms and writes the DRED report (reason, faulting address, the allocations there, and where each command list stopped) as soon as the device dies, without waiting for the next frame.
-- Remaining suspects for the fault, since it started with 0.1.27â€“0.1.29: BLAS builds reading streamed geometry the game is unloading, and the leaf test reading texture coordinates, vertex colours or opacity textures of trees that were just unloaded. The leaf test only reads real per-vertex data since 0.1.29.
+- Remaining suspects for the fault, since it started with 0.1.27–0.1.29: BLAS builds reading streamed geometry the game is unloading, and the leaf test reading texture coordinates, vertex colours or opacity textures of trees that were just unloaded. The leaf test only reads real per-vertex data since 0.1.29.
 - **Test:** play normally with RT on, including travel and fast movement. If it crashes, send the log (it should end with a `GPU DEVICE REMOVED` section).
 
 ## 0.1.32 - 2026-11-18
@@ -2081,7 +2613,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.1.28 - 2026-11-18
 
-- **0.1.27 test result:** trees now cast RT shadows on the wall. The log shows 1,711 meshes from separate buffers built, 24,600 BLASes (385 MB), no failures and no skipped meshes. Where the camera ray and the depth buffer disagree, it's down to 3 of 142 grid points (from 15â€“33). There's a new problem: with F7 on, the tree shadows vanish completely, so RT looks switched off.
+- **0.1.27 test result:** trees now cast RT shadows on the wall. The log shows 1,711 meshes from separate buffers built, 24,600 BLASes (385 MB), no failures and no skipped meshes. Where the camera ray and the depth buffer disagree, it's down to 3 of 142 grid points (from 15–33). There's a new problem: with F7 on, the tree shadows vanish completely, so RT looks switched off.
 - **The cause, narrowed down with the F8 leaf log:** 179 leaf surfaces met and none counted as solid. Every hit, across different trees and triangles, reads the *same* texture coordinates (0.258, 0.010) and gets alpha 0. The vegetation material's UV scale is (1, 1) and its offset is (0, 0), so this is a raw per-vertex UV, and the triangle's three vertex indices apparently come back the same every time.
 - **New diagnostic:** F8 now logs the raw UV fetch for the first leaf the centre sun ray meets: instance, triangle, mesh, first-index field, the index-buffer window and dword it read, the three vertex indices, the UV stream handle, and the raw UV words.
 - **Test:** RT on (F11), leaf test on (F7, tree shadows gone), screen centre where a tree shadow should be, press F8, send the log.
@@ -2097,14 +2629,14 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 ## 0.1.26 - 2026-11-18
 
 - **0.1.25 test result:** the leaf test is far too lenient. Across four F8 probes, sun rays met 24, 25, 0 and 5 leaf or cutout surfaces, and the test called only 2, 2, 0 and 0 of them solid. The probe aimed at a tree shadow on the wall found the sun ray reaching the sun. The big extra wall shadow showed up for a second and then disappeared. It comes from the same distant objects as before (about 55 m toward the sun, 18 m up), and it looks like they only pop in briefly, probably during a level-of-detail switch.
-- **Fixed (probably): the alpha "mode 3" remap.** The game's cutout and vegetation shadow shaders apply a remap to the texture alpha when the material's alpha-params entry has mode 3 (table +28, 32-byte entries, indexed by standard material +280 or vegetation material +276). It uses the vertex alpha as a fade control and two parameters at +24/+28. The plugin skipped it and used plain `texture Ã— vertex alpha`, which can come out far too low. Both the shadow pass and the probe now apply it exactly as the game's shader does.
+- **Fixed (probably): the alpha "mode 3" remap.** The game's cutout and vegetation shadow shaders apply a remap to the texture alpha when the material's alpha-params entry has mode 3 (table +28, 32-byte entries, indexed by standard material +280 or vegetation material +276). It uses the vertex alpha as a fade control and two parameters at +24/+28. The plugin skipped it and used plain `texture × vertex alpha`, which can come out far too low. Both the shadow pass and the probe now apply it exactly as the game's shader does.
 - F8 now logs leaf-test details for the first 8 grid samples that met a leaf or cutout surface (not just the screen centre and middle), including each surface's alpha mode.
 - **Test:** at the tree wall with RT on, do tree shadows show up now? Toggle F7 to compare. Press F8 on a spot where a tree shadow should be and send the log.
 
 ## 0.1.25 - 2026-11-18
 
 - **0.1.24 test result:** replacing the game's sun shadow maps works live. The log shows `fMaxShadowDistance:Shadows` going from 120000 to 0.1 and back on every F11 press. With the game's shadows gone, two RT problems show that they had been hiding:
-  1. A large extra RT shadow covers most of the New Atlantis wall. The F8 grid says it comes from a type-0 mesh (21348, material 1406) about 52â€“57 m toward the sun and 12â€“18 m up, which is never visible to the camera. It could be glass, or something the game excludes from shadows.
+  1. A large extra RT shadow covers most of the New Atlantis wall. The F8 grid says it comes from a type-0 mesh (21348, material 1406) about 52–57 m toward the sun and 12–18 m up, which is never visible to the camera. It could be glass, or something the game excludes from shadows.
   2. Tree shadows are mostly missing, on the wall and on the ground. The trees *are* in the ray-traced scene (vegetation pieces show up as blockers in the probe), and F7 changes nothing, so the leaf test is letting almost all light through them.
 - **F8 is now a leaf-test debugger.** The probe's sun ray runs the exact same alpha test as the shadow pass, shared through the new `shaders/AlphaTest.hlsli`. For the screen centre and the grid middle it logs up to four leaf or cutout surfaces the ray met: material, opacity texture index, threshold, texture coordinates, the alpha it read, and whether it counted as solid. The grid summary counts how many such surfaces were met and how many were solid. It also dumps each hit object's raw material entry (288 or 368 bytes), so the extra-shadow material can be compared with ordinary walls.
 - **Test:** at the wall with RT on, put the screen centre on (a) the big extra shadow and press F8, then (b) where a tree shadow should be on the wall and press F8. Send the log.
@@ -2132,7 +2664,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.1.21 - 2026-11-18
 
-- **Fixed: the RT sun direction was in camera space, so RT shadows turned with the camera.** The 0.1.20 test confirmed it. At one spot, two F8 presses with the camera turned 90Â° gave "to sun" vectors 45Â° up and 27Â° below the horizon. The game's light vector (contact-shadow constants, row 5) is camera-relative (x right, y up, z forward) and points toward the sun. Rotated into world space with the camera's own axes, both readings give the same sun: east-northeast, about 12Â° up (an evening sun). The RT shadow pass and the F8 probe now do this rotation every frame.
+- **Fixed: the RT sun direction was in camera space, so RT shadows turned with the camera.** The 0.1.20 test confirmed it. At one spot, two F8 presses with the camera turned 90° gave "to sun" vectors 45° up and 27° below the horizon. The game's light vector (contact-shadow constants, row 5) is camera-relative (x right, y up, z forward) and points toward the sun. Rotated into world space with the camera's own axes, both readings give the same sun: east-northeast, about 12° up (an evening sun). The RT shadow pass and the F8 probe now do this rotation every frame.
 - This was the cause of the large extra shadows on the New Atlantis wall: rays were sent toward a "sun" in the wrong place, so they hit the building itself and its neighbours.
 - **Test:** at the wall, toggle F11 and compare with the game's shadows. They should point the same way now and stay put when you turn the camera. Expected gaps: trees cast no RT shadow yet, and right after loading some objects are missing until their BLASes finish building (a few seconds).
 
@@ -2147,12 +2679,12 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - **0.1.18 test result:** RT shadows now cover the whole screen. They still add a large extra shadow on the New Atlantis wall (horizontal bars and slats), and the tree shadows the game shows on that wall are missing in RT.
   - The F8 probe on the extra shadow: the camera ray matches the depth buffer (scene alignment is right), and the sun ray is blocked 15 m away by instance 40967. That's a very simple mesh (about 50 triangles over a ~64 m extent), typical of an invisible proxy (occluder, LOD shell or collision-style mesh) rather than real visible geometry.
   - Trees: wind-animated (skinned) meshes are still skipped by the BLAS builder, so they cast nothing in RT yet.
-- **F8 now probes a 16Ã—9 grid of the screen as well as the centre.** For every sample it traces a camera ray and a sun ray and records the instances hit. The log groups them by instance: **visible** (a camera ray hit it where the depth buffer says), and **SUSPECT** (blocks sun rays but is never visible). Each comes with its triangle count, size, position, front/back face hits, and its raw instance, LOD and mesh records. Comparing the two groups should reveal the flag that marks the proxies, so they can be left out of the TLAS.
+- **F8 now probes a 16×9 grid of the screen as well as the centre.** For every sample it traces a camera ray and a sun ray and records the instances hit. The log groups them by instance: **visible** (a camera ray hit it where the depth buffer says), and **SUSPECT** (blocks sun rays but is never visible). Each comes with its triangle count, size, position, front/back face hits, and its raw instance, LOD and mesh records. Comparing the two groups should reveal the flag that marks the proxies, so they can be left out of the TLAS.
 - **Test:** stand where the extra shadow is visible with RT on (F11), press F8 once, and send the log.
 
 ## 0.1.18 - 2026-11-18
 
-- **Fixed: RT sun shadows only covered the top-left quarter of the screen.** The contact-shadow blur runs 8Ã—8 threads per group (confirmed from its shader, PSO 11800), so its mask is full output resolution (3440Ã—1440), not the 1720Ã—720 DLSS size the plugin assumed. The RT pass now covers the whole mask and reads the real texture sizes on the GPU, so a wrong guess can't shrink it again.
+- **Fixed: RT sun shadows only covered the top-left quarter of the screen.** The contact-shadow blur runs 8×8 threads per group (confirmed from its shader, PSO 11800), so its mask is full output resolution (3440×1440), not the 1720×720 DLSS size the plugin assumed. The RT pass now covers the whole mask and reads the real texture sizes on the GPU, so a wrong guess can't shrink it again.
 - This most likely explains the "extra shadows" from 0.1.16/0.1.17: the boxy shape's straight edges were the quarter boundary, and inside it the shadows were drawn from the wrong screen positions. The 0.1.17 probe agreed: the screen-centre probe read the depth at the centre of the top-left quarter (sky), not the real centre.
 - The F8 probe and the mask test now use the corrected size too.
 - **Test:** with `iSunShadows=2`, RT shadows should now cover the whole screen with no hard rectangular edge. Toggle F11 and compare against the game's shadows again. If extra shadows remain, aim the screen centre at one and press F8.
@@ -2186,11 +2718,11 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 ## 0.1.13 - 2026-11-18
 
-- **First ray-traced sun shadows.** A new inline-ray-tracing compute shader (`shaders/RtSunShadow.hlsl`, SM 6.5 `RayQuery`) runs right after the TLAS build on the contact-shadow blur's command list. For every pixel it rebuilds the world position from depth with Starfield's own inverse view-projection (PerSceneConstants rows 13â€“16 plus the camera position in row 0), casts one ray toward the sun (direction from the contact-shadow constants, row 5) through our TLAS, and writes the visibility into the shadow mask that `TiledDeferredLight` reads.
+- **First ray-traced sun shadows.** A new inline-ray-tracing compute shader (`shaders/RtSunShadow.hlsl`, SM 6.5 `RayQuery`) runs right after the TLAS build on the contact-shadow blur's command list. For every pixel it rebuilds the world position from depth with Starfield's own inverse view-projection (PerSceneConstants rows 13–16 plus the camera position in row 0), casts one ray toward the sun (direction from the contact-shadow constants, row 5) through our TLAS, and writes the visibility into the shadow mask that `TiledDeferredLight` reads.
 - The descriptor tracker now records constant buffer views too, so the plugin finds PerSceneConstants (blur root table 3 + 0) and the contact-shadow constants (ContactShadows root table 4 + 0) at runtime.
 - New `[RT] iSunShadows`: 0 off, 1 combined with the contact shadows, 2 debug replace, **3 debug A/B (left half ray-traced, right half vanilla; the shipped default for this test)**. Also `iSunRayLength` (2000).
 - Known limits for now: the game's shadow maps still apply on top, every surface is treated as opaque (foliage casts solid shadows), characters (skinned) don't cast RT shadows, the shadows are hard (one ray, no softening/denoise), and meshes outside the geometry pool are missing.
-- **Test:** load a sunny outdoor save. Compare the left and right halves of the screen: RT shadows on the left should line up with the objects casting them. Send a screenshot plus the log ("sun shadows (frame â€¦): applied").
+- **Test:** load a sunny outdoor save. Compare the left and right halves of the screen: RT shadows on the left should line up with the objects casting them. Send a screenshot plus the log ("sun shadows (frame …): applied").
 - **Test result:** the pass runs every frame, but every ray reported a hit, so the ray-traced half of every sunlit surface was fully shadowed. Debugged in 0.1.14.
 
 ## 0.1.12 - 2026-11-18
@@ -2207,11 +2739,11 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **Test result (later):** after a few minutes the game closed without a crash log. Windows logged an NVIDIA driver GPU error (nvlddmkm 153) at 10:38:07, during the BLAS fill. Fixed in 0.1.12.
 
-- **TLAS every frame.** A new compute shader (`shaders/BuildInstances.hlsl`) turns Starfield's instance records into DXR instance descriptors on the GPU. It reads the rotation quaternion, translation and uniform scale, takes the LOD 0 mesh, and builds the transform `R(q) Ã— scale Ã— meshScale Ã— 32767` (undoing the SNORM normalization) plus translation. Instances without a BLAS, with an invalid quaternion, or skinned are written as inactive. The TLAS is then built over those descriptors on the same command list, right after the BLAS builds.
+- **TLAS every frame.** A new compute shader (`shaders/BuildInstances.hlsl`) turns Starfield's instance records into DXR instance descriptors on the GPU. It reads the rotation quaternion, translation and uniform scale, takes the LOD 0 mesh, and builds the transform `R(q) × scale × meshScale × 32767` (undoing the SNORM normalization) plus translation. Instances without a BLAS, with an invalid quaternion, or skinned are written as inactive. The TLAS is then built over those descriptors on the same command list, right after the BLAS builds.
 - The CPU only uploads a small table of BLAS addresses per mesh each frame (3-buffer ring). All inputs are bound as root SRVs/UAVs by GPU address, so the engine's descriptor heap is never touched.
 - New `[RT]` settings: `bEnableTLAS` (default 1), `iTlasMaxInstances` (262144).
 - Still no visual change. The ray-traced debug view / first RT sun shadow comes next.
-- **Test:** same as 0.1.10. Play for a minute and send the log. Look for "TLAS buffers for â€¦ instances" once, then "TLAS: N builds â€¦" every ~10 s. A crash or device removal is possible. `bEnableTLAS=0` isolates it.
+- **Test:** same as 0.1.10. Play for a minute and send the log. Look for "TLAS buffers for … instances" once, then "TLAS: N builds …" every ~10 s. A crash or device removal is possible. `bEnableTLAS=0` isolates it.
 - **Test result: works.** TLAS buffers for 262,144 instances (74 MB result, 27 MB scratch, 16 MB descriptors). The TLAS was rebuilt every frame (1,358 builds in the test) alongside the BLAS builds, with no crash or device removal. Side note: one of the several contact-shadow blurs per frame binds a different global table (probably a secondary view), so the per-frame update skips a frame when it lands on that one.
 
 ## 0.1.10 - 2026-11-18
@@ -2221,8 +2753,8 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - Skinned meshes (characters) are skipped for now. Every geometry is treated as opaque for now (foliage alpha comes later).
 - New `[RT]` settings: `bEnableBLAS` (default 1), `iBlasBuildsPerFrame` (16), `iBlasBudgetMB` (2048).
 - No visual change yet: nothing traces rays until the TLAS and debug view land.
-- **Test:** load a save, walk around for a minute, then send the log. Look for the "BLAS: N live (X MB), â€¦ built total, â€¦ failed" lines every ~10 s. **This is the first build that runs real DXR work, so a crash or "device removed" is possible.** Send the crash log if that happens. Set `bEnableBLAS=0` to rule it out.
-- **Test result: works.** No crash, no device removal. 26,616 BLASes live (423 MB, about 16 KB each before compaction), 0 failed, 0 skipped. The mesh table grew from 1,024 to 29,696 slots while walking around, and the builder followed it (the queue peaked around 14,700 and drained in roughly 20â€“30 s at 16 builds per frame). Replaced and unloaded meshes were retired.
+- **Test:** load a save, walk around for a minute, then send the log. Look for the "BLAS: N live (X MB), … built total, … failed" lines every ~10 s. **This is the first build that runs real DXR work, so a crash or "device removed" is possible.** Send the crash log if that happens. Set `bEnableBLAS=0` to rule it out.
+- **Test result: works.** No crash, no device removal. 26,616 BLASes live (423 MB, about 16 KB each before compaction), 0 failed, 0 skipped. The mesh table grew from 1,024 to 29,696 slots while walking around, and the builder followed it (the queue peaked around 14,700 and drained in roughly 20–30 s at 16 builds per frame). Replaced and unloaded meshes were retired.
 
 ## 0.1.9 - 2026-11-18
 
@@ -2230,7 +2762,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - Hooks Starfield's import of `sl.interposer!D3D12CreateDevice` at plugin load, so the plugin sees the device from the moment it's created. On the device it hooks `CreateDescriptorHeap`, `CreateShaderResourceView`, `CreateUnorderedAccessView`, `CreateConstantBufferView`, `CopyDescriptors` and `CopyDescriptorsSimple`, and mirrors every buffer view written into a CBV/SRV/UAV heap (resource, GPU address, size, stride). New file `src/DeviceHooks.cpp`.
 - A few seconds into gameplay it resolves the scene buffers through the global root table the lighting binds (instances, LOD entries, mesh records, the 4 GB geometry pool, transforms, meshlets), counts the bindless geometry slots, checks that slot 14 is the pool, and reads the mesh records on the CPU when their buffer is mappable. Everything is logged.
 - The checkerboard test is now off by default (`iMaskTest=0`). The setting is still available.
-- **Test:** load a save and play for about 10 seconds, then send the log. Look for "descriptor hooks installed", the scene buffer lines (strides 96/20/52/48/32), "slot 14 â€¦ matches the pool" and the mesh record totals. Watch for any new stutter.
+- **Test:** load a save and play for about 10 seconds, then send the log. Look for "descriptor hooks installed", the scene buffer lines (strides 96/20/52/48/32), "slot 14 … matches the pool" and the mesh record totals. Watch for any new stutter.
 - **Test result: works.** The device hooks installed at creation (main shader-visible heap: 98,304 descriptors). All six scene buffers were found with the strides seen in the PIX capture. Slot 14 is exactly the pool base. Mesh records are in an UPLOAD heap, so the CPU can read them (79 meshes, 96k vertices, 158k triangles at that moment). The mesh/transform buffers were smaller than in the capture, so they grow as the world streams in and must be re-resolved continuously.
 
 ## 0.1.8 - 2026-11-18
@@ -2239,8 +2771,8 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - New settings: `[Debug] iMaskTest` (0 off, 1 checker squares forced into shadow, 2 forced lit) and `iMaskTestCell` (square size, default 64 px). The shipped ini sets `iMaskTest=1`.
 - The plugin now tracks each command list's compute root signature, pipeline, root tables, root constants and last dispatch.
 - First shader in the project: `shaders/MaskTestPattern.hlsl`, compiled with the Windows SDK's dxc into `src/generated/MaskTestPatternCS.h`.
-- **Test:** load an outdoor daylight save. Sunlit ground should show a checkerboard of dark squares where the lighting thinks it's in shadow. The log should say "mask test after BlurY â€¦ applied".
-- **Test result: works.** The checkerboard is visible in-game, so the lighting uses our values. The log shows the pipeline was created and the injection was applied after every BlurY (dispatch 430Ã—180, several worker threads). No crash. The plugin can now feed its own shadow term into Starfield's lighting.
+- **Test:** load an outdoor daylight save. Sunlit ground should show a checkerboard of dark squares where the lighting thinks it's in shadow. The log should say "mask test after BlurY … applied".
+- **Test result: works.** The checkerboard is visible in-game, so the lighting uses our values. The log shows the pipeline was created and the injection was applied after every BlurY (dispatch 430×180, several worker threads). No crash. The plugin can now feed its own shadow term into Starfield's lighting.
 
 ## 0.1.7 - 2026-11-17
 
@@ -2253,7 +2785,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 
 - **Test result:** froze on launch ("Starfield is not responding") right after the command list hooks were installed. Fixed in 0.1.7.
 
-- Fixed PIX's "Take Capture" hanging forever on "stopping captureâ€¦". PIX wasn't seeing the game's presents, because Streamline creates and wraps the swapchain. The plugin now points PIX at Starfield's main window (`SetGlobalTargetWindow`).
+- Fixed PIX's "Take Capture" hanging forever on "stopping capture…". PIX wasn't seeing the game's presents, because Streamline creates and wraps the swapchain. The plugin now points PIX at Starfield's main window (`SetGlobalTargetWindow`).
 - New in-game capture key (`[Debug] iPixCaptureKey`, default **F10**). It takes a programmatic one-frame GPU capture through PIX's `BeginProgrammaticGpuCapture`/`EndProgrammaticGpuCapture`, starting at one DeferredComposite pass and ending two passes later. It saves to `Documents\StarfieldRT Captures\Starfield_<date>_<time>.wpix` and doesn't need the PIX UI.
 - **Test:** with PIX attached or not, press F10 in-game. The log should say "PIX capture begin" and then "PIX capture ended", and a .wpix file should appear.
 
@@ -2262,7 +2794,7 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - New `[Debug] bLoadPixGpuCapturer` setting. When it's 1, the plugin loads Microsoft PIX's GPU capturer before the game creates its D3D12 device, so PIX can **attach** to Starfield launched normally through MO2/SFSE and take a full GPU frame capture. It picks the newest PIX under `%ProgramFiles%\Microsoft PIX`.
 - The shipped ini enables it for the capture session. Set it back to 0 afterward.
 - The pass survey from 0.1.4 is unchanged.
-- **Test:** install PIX, launch the game, check that the log says "loaded PIX GPU capturer", then in PIX use Attach â†’ Starfield.exe â†’ GPU Capture.
+- **Test:** install PIX, launch the game, check that the log says "loaded PIX GPU capturer", then in PIX use Attach → Starfield.exe → GPU Capture.
 - **First test:** crashed on game load in the game's present thread (a Present call returned E_ABORT), with DLSS Frame Generation and Reflex still on. Frame generation and Reflex replace the swapchain present path, and PIX's capture layer wraps that same path. Both are now off in the profile prefs for the capture session (backup: `StarfieldPrefs.ini.bak-before-pix`). The PIX capturer itself loaded fine.
 - **Second test:** same crash with frame generation and Reflex off. The game's Present call (swapchain vtable +0x40) returned E_ABORT, and Starfield deliberately crashes on unexpected Present errors (0x142a0ef86). The cause is **ReShade**: the enabled MO2 mod "Starfield DLSS5" installs a ReShade `dxgi.dll` proxy plus a RenoDX addon, and PIX GPU capture doesn't work with DXGI-wrapping injectors. Disable that mod for the capture session.
 
@@ -2272,11 +2804,11 @@ Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other u
 - Removed the ShadowMask debug strip and its ini settings. `StarfieldRT.ini` has no settings in this version.
 - Handles passes nested inside other passes (subgraphs).
 - **Test:** load any save, outdoors if possible, wait a few seconds, quit, and send the log. Nothing should look different.
-- **Test result:** all 15 hooks installed, no crash. Internal resolution is 1720Ã—720 (DLSS). ScreenSpaceShadows and TiledDeferredContactShadowsBlurX build a full-res screen-space shadow term. Compute outputs are bound through descriptor tables, so finding the exact buffers needs descriptor tracking or a GPU frame capture.
+- **Test result:** all 15 hooks installed, no crash. Internal resolution is 1720×720 (DLSS). ScreenSpaceShadows and TiledDeferredContactShadowsBlurX build a full-res screen-space shadow term. Compute outputs are bound through descriptor tables, so finding the exact buffers needs descriptor tracking or a GPU frame capture.
 
 ## 0.1.3 - 2026-11-17
 
-- 0.1.3 test result: no visible change, and none was possible. ShadowMask draws 1,024 instanced cubes (36 indices each) into a **64Ã—64 depth-only** target. It is a coarse shadow-caster mask, not the screen-space sun shadow mask, so there is no color target to write.
+- 0.1.3 test result: no visible change, and none was possible. ShadowMask draws 1,024 instanced cubes (36 indices each) into a **64×64 depth-only** target. It is a coarse shadow-caster mask, not the screen-space sun shadow mask, so there is no color target to write.
 
 - Fixed the 0.1.2 shadow-mask test never running. The render graph binds the pass's render target and viewport **before** calling its Execute, and 0.1.2 only watched calls made inside Execute. The plugin now tracks the bound render target, depth target and viewport of every command list at all times.
 - The log now shows each ShadowMask execute's draw call (indexed or not, index/vertex count, instance count) and gives a reason whenever the test clear is skipped.
