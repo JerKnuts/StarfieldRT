@@ -13,6 +13,7 @@ namespace rt
     struct ReflectionSettings
     {
         float debugScale = 1.0f;      // brightness of the debug views
+        bool  debugViews = false;     // 0.5.231: [Debug] bReflectionDebugViews: Numpad 0 also cycles the debug views (they hung the GPU in 0.5.230)
         float maxDistance = 3000.0f;  // mirror ray length, world units
         float sunIntensity = 1.0f;    // 0.2.26 R3: placeholder hit lighting (R4 calibrates against the game's units)
         float ambient = 0.15f;
@@ -63,6 +64,13 @@ namespace rt
         bool  rtLamps = true;           // 0.4.0: the game's lamps are drawn by us with RT shadows (the game's are switched off)
         float rtLampScale = 1.0f;       // 0.4.0: their brightness (1 = the game's)
         float rtLampRadius = 0.25f;     // 0.5.79: lamp size for soft lamp shadows, metres (0 = hard)
+        bool  waterReflections = true;  // 0.5.236: [RT] bRTWaterReflections (prototype; runs in the thin-glass pass)
+        float waterStrength = 1.0f;     // [RT] fRTWaterStrength
+        float waterRough = 0.08f;       // [RT] fRTWaterRoughness (GGX roughness of the reflection, before the blur)
+        float waterWaves = 0.15f;       // 0.5.237: [RT] fRTWaterWaves: slope of the animated ripples (0 = flat)
+        float waterBase = 0.35f;        // 0.5.239: [RT] fRTWaterReflectivity: reflection weight looking down (rises to 1 at grazing angles)
+        float waterReplace = 0.6f;      // [RT] fRTWaterReplace: how much of the game's own water colour the RT reflection replaces (x Fresnel)
+        float rtLampAlphaRadius = 0.012f; // 0.5.234: [RT] fRTLampGrateSoftness: the same for grates, fences, leaves (alpha-tested)
         int   hitLampShadowRays = 0;    // 0.4.5: lamp shadow rays at reflection / GI hits (0 = unshadowed: much less noise)
         int   giLampShadowRays = 2;     // 0.5.136: the same for GI hits only (GI is accumulated over frames, so noise matters less)
     };
@@ -153,7 +161,7 @@ namespace rt
     // 0.3.3: after the OIT composite: keep this frame's lit image (HDR target, RENDER_TARGET state) and per-pixel distance
     // (depth SRV heap index) for next frame's GI. Caller restores compute state when it returns "applied".
     const char* RecordGiCapture(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* target, std::uint32_t depthIndex,
-        std::uint32_t momentIndex, D3D12_GPU_VIRTUAL_ADDRESS perSceneNow = 0);  // 0.3.9: OIT optical depth: covered pixels are not used
+        std::uint32_t momentIndex, D3D12_GPU_VIRTUAL_ADDRESS perSceneNow = 0, std::uint64_t frame = 0);  // 0.5.208: + frame (soak thumbnails)  // 0.3.9: OIT optical depth: covered pixels are not used
 
     // 0.2.58: the game's local-light buffer (TiledDeferredLight cb2 space4, 64 KB) and its index ranges (t0 space4, 48 B),
     // captured when the main view's lighting pass binds them. 0.2.60: copied into our own buffer on that pass's command
@@ -164,6 +172,7 @@ namespace rt
         D3D12_GPU_VIRTUAL_ADDRESS counts, D3D12_GPU_DESCRIPTOR_HANDLE table, bool& switchOff);
     bool ToggleLocalLights();
     float CycleLocalLights();  // 0.5.192: Numpad 5, 100% -> 50% -> 25% -> off
+    float LocalLightScaleNow();  // 0.5.206: overlay (0 = off)
     bool ToggleOffscreenProbeFloor();  // 0.5.32: Ctrl+Numpad 5
     // 0.2.62: F8: the next thin-glass pass logs what it hits at the screen centre (instance + material record).
     void RequestGlassDump();

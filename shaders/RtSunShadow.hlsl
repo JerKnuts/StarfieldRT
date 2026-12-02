@@ -89,10 +89,45 @@ float3 SunDirectionWorld()
 // front of the real wall), or 0xFFFFFFFF. Set by ShadowRayOrigin, read by TraceSun: a ray leaving it hits its back
 // face, at any distance, and that never counts as a shadow. RT08: a 16 m shell 9-20 cm in front of a wall panel.
 static uint g_shellInst = 0xFFFFFFFFu;
+// 0.5.242: the pixel is a character (the camera ray hit a character copy, hit group 2, at the depth distance).
+static bool g_pixelOnChar = false;
+
+// 0.5.242: contact shadow from characters. The sun ray starts BiasBase (0.1 m) toward the sun from the ground, and skips
+// characters within kCharSelf 0.2 m of its start (so a character doesn't speckle its own body): together they cut the
+// shadow away right at the feet, which then started a few inches from the shoe (owner's screenshot, 0.5.241). For a
+// pixel that is NOT a character: a short ray from the ground point itself, against characters only.
+bool CharContactShadow(float3 pw, float3 dir, float viewDist)
+{
+    RayDesc r;
+    r.Origin = pw + dir * (0.01f + viewDist * 0.0005f);
+    r.Direction = dir;
+    r.TMin = 0.0f;
+    r.TMax = 1.0f;
+    RayQuery<RAY_FLAG_CULL_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, r);
+    uint c = 0;
+    while (q.Proceed())
+    {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE || q.CandidateInstanceContributionToHitGroupIndex() != 2u)
+            continue;  // characters only
+        if (++c > 16)
+        {
+            q.Abort();
+            break;
+        }
+        if (AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+        {
+            q.CommitNonOpaqueTriangleHit();
+            q.Abort();
+        }
+    }
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
 
 float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fromTlas)
 {
     g_shellInst = 0xFFFFFFFFu;
+    g_pixelOnChar = false;
     const float3 cam = PerSceneRows[0].xyz;
     const float3 dir = posRel / viewDist;
     // 0.5.176: search only around the depth distance, and skip plain glass (mask 0x02: the game doesn't write it to depth).
@@ -134,6 +169,7 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
     if (pq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         const float t = pq.CommittedRayT();
+        g_pixelOnChar = pq.CommittedInstanceContributionToHitGroupIndex() == 2u;  // 0.5.242
         // 0.5.179: hit clearly in front of the depth point: the depth point is inside this object.
         if (t < viewDist - (0.02f + viewDist * 0.002f))
             g_shellInst = pq.CommittedInstanceID();
@@ -441,10 +477,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
+    // 0.5.242: contact shadow at characters' feet (see CharContactShadow), not on the characters themselves.
+    const bool charContact = !g_pixelOnChar && CharContactShadow(PerSceneRows[0].xyz + posRel, toSun, viewDist);
     if (!soft)
     {
         float t;
-        const float visibility = TraceSun(origin, toSun, selfGap, t) ? 0.0f : 1.0f;
+        const float visibility = (charContact || TraceSun(origin, toSun, selfGap, t)) ? 0.0f : 1.0f;
         Mask[p] = SunOut(Mask[p], visibility);  // 0.5.106
         return;
     }
@@ -474,6 +512,12 @@ void main(uint3 tid : SV_DispatchThreadID)
         {
             lit += 1.0f;
         }
+    }
+    if (charContact)  // 0.5.242: right at a character's feet: fully shadowed, with a near blocker (a sharp edge)
+    {
+        lit = 0.0f;
+        blockerSum = 0.15f * max(blockers, 1.0f);
+        blockers = max(blockers, 1.0f);
     }
     StoreVis(q, lowSize.x, lit / rays, blockers > 0.0f ? blockerSum / blockers : 0.0f, viewDist);
 }

@@ -5,6 +5,7 @@
 #include "GpuTimer.h"
 #include "Blas.h"  // 0.5.203: FrameDone
 #include "StreamlineHooks.h"  // 0.5.90: Frame Generation state
+#include "Soak.h"  // 0.5.205
 
 #include <wrl/client.h>
 
@@ -106,6 +107,7 @@ namespace rt::timer
                 const double ms = static_cast<double>(t[m] - t[m - 1]) / g_ticksPerMs;
                 if (ms > 1000.0) continue;  // garbage
                 g_gpu[m] += ms;
+                soak::GpuMs(static_cast<soak::GpuChannel>(soak::kGpuBlas + (m - 1)), ms);  // 0.5.205: BLAS, TLAS, sun, soft filter
                 ++g_gpuN[m];
             }
             g_cpuSum += slot.cpuMs;

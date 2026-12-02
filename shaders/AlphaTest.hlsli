@@ -31,6 +31,23 @@ uint RecordMesh(uint instance)
     return ((Lods.Load(lb) & 0x1Fu) == 3u || RT_RIGID_LOD1 != 0u) ? Lods.Load(lb + 24) : Lods.Load(lb + 4);
 }
 
+// 0.5.213: the draw bucket (material | family) that belongs to RecordMesh's mesh. When the traced mesh is entry 1's and entry 0
+// currently points at another mesh (the game swapped detail), entry 1's bucket; otherwise entry 0's. Before, every material
+// lookup read entry 0, so an object's kind (solid / effect / glass), its alpha texture and its colour followed the game's
+// detail swaps although its traced shape didn't: the 0.5.211-0.5.212 soak journals showed family-12 objects flipping
+// between solid, hidden and effect dozens of times a second, each flip adding or removing a shadow.
+uint RecordBucket(uint instance)
+{
+    const uint lb = instance * 80;
+    const uint b0 = Lods.Load(lb);
+    // 0.5.214: always entry 1's bucket when entry 1's mesh is traced. 0.5.213 still used entry 0's while entry 0 pointed at
+    // the same mesh, and that entry carried a built-in material (family 12: 10, 15, 19 ...) while entry 1 had a content one
+    // (90): the kind still flipped (~15,000 solid/hidden <-> effect changes in 4 minutes).
+    if ((b0 & 0x1Fu) == 3u || RT_RIGID_LOD1 != 0u)
+        return Lods.Load(lb + 20);
+    return b0;
+}
+
 struct AlphaMaterial
 {
     uint  tex;            // opacity texture heap index
@@ -44,6 +61,9 @@ struct AlphaMaterial
 bool LoadAlphaMaterial(uint instance, out AlphaMaterial m)
 {
     m = (AlphaMaterial)0;
+    // 0.5.218: back to entry 0 (as before 0.5.213). With entry 1's material, NPC shadows lost most of the body: characters
+    // are non-opaque (their rays skip their own copy) and go through this cutout test, and entry 1's material cut them away.
+    // The kind flips 0.5.213 was for are decided in BuildInstances, which keeps the traced mesh's material.
     const uint bucket = Lods.Load(instance * 80);
     const uint material = (bucket >> 13) & 0x7FFFu, type = bucket & 0x1Fu;
     if (type == 0 && material < MaterialCount)

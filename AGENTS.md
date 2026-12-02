@@ -13,6 +13,7 @@ Read [HANDOFF.md](HANDOFF.md) first: it has the current state, paths, commands a
 - Bump **C** (`0.B.C`) for **every** other update: fixes, diagnostics, tweaks, refactors. Every rebuild that changes behavior gets a new C.
 - Keep these in sync on every bump: `VERSION`, `set_version` in `xmake.lua`, the version heading in `README.md`, a new `CHANGELOG.md` entry, and the "Current state" in `HANDOFF.md`.
 - Always rebuild after a bump so the DLL's embedded version matches, then copy it to `C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\`. Copy `dist\StarfieldRT.ini` too when it changed. Only install while Starfield is closed.
+- After every build, also rebuild the tester zip: `py -3 tools/make_tester.py` (writes `build/tester/Starfield RT <version> Tester.zip`), and delete the older tester zips and folders in `build/tester/`.
 
 ## Changelog
 

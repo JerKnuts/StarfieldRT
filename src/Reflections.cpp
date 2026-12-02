@@ -6,12 +6,15 @@
 #include "Blas.h"  // 0.5.104: RtFadeIn
 #include "DeviceHooks.h"  // 0.2.60: FindUploadBuffer (local-light copies)
 #include "StreamlineHooks.h"  // 0.5.7: RR raw mode
+#include "Soak.h"  // 0.5.205
+#include "Blas.h"  // 0.5.208: FrameDone
 #include "generated/RtReflectDebugCS.h"
 #include "generated/RtReflectResolveCS.h"
 #include "generated/RtGlassCS.h"  // 0.2.51 (G3): Glass entry of shaders/RtReflectDebug.hlsl
 #include "generated/RtGlassScoreCS.h"  // 0.5.61: GlassScoreUpdate entry (per-object glass score)
 #include "generated/RtGlassCompositeCS.h"  // 0.5.70: GlassComposite entry (blur + add)
 #include "generated/RtGiTraceCS.h"     // 0.3.0: GI entries of shaders/RtReflectDebug.hlsl
+#include "generated/SoakThumbCS.h"  // 0.5.208: soak monitor thumbnails
 #include "generated/RtGiTemporalCS.h"
 #include "generated/RtGiResolveCS.h"
 #include "generated/RtGiCaptureCS.h"   // 0.3.3
@@ -22,6 +25,7 @@
 #include "generated/RtRrGuidesCS.h"   // 0.5.0
 
 #include <algorithm>
+#include <bit>  // 0.5.236
 #include <cstring>
 #include <format>
 #include <string>
@@ -70,6 +74,7 @@ namespace rt
         constexpr DXGI_FORMAT       kRrFormats[4] = { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
                                                       DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT };
         ComPtr<ID3D12Resource>      g_dlTiles, g_dlDiff, g_dlSpec;   // tile lamp lists; RT0 / RT1 working copies (UAV)
+        UINT                        g_dlW = 0, g_dlH = 0;            // 0.5.208: size of the last lamp pass (soak thumbnails)
         std::uint64_t               g_dlTilesBytes = 0, g_dlBufBytes = 0;
         std::atomic<int>            g_dlMode{ 1 };
         std::uint32_t               g_dlFrame = 0;  // 0.5.79: changes the soft-shadow sample every frame
@@ -101,6 +106,7 @@ namespace rt
         std::uint64_t               g_glassBytes = 0;
         // 0.5.61: after the image, per instance record: 8 B sample counts + 4 B score (see GlassScoreUpdate).
         constexpr UINT              kGlassStatCap = 1u << 19;  // record indices (iTlasMaxInstances default 524288)
+        constexpr UINT              kSolidMaterialBytes = (1u << 20) / 8;  // 0.5.225: drawn-solid bit per family/material
         constexpr std::uint64_t     kGlassStatBytes = std::uint64_t(kGlassStatCap) * 24;  // 0.5.96: + standoff counts and score
         std::uint32_t               g_glassFrame = 0;
     std::uint32_t               g_glassNoPrevImage = 0;  // 0.5.95
@@ -123,7 +129,7 @@ namespace rt
         // 0.5.98: what the glass pass decided at the crosshair over the last 64 frames (oldest first).
         void LogGlassRing(const std::uint32_t* r)
         {
-            static const char* const kStage[6] = { "?", "no glass coverage", "no room for the ray", "rejected", "debug view", "reflected" };
+            static const char* const kStage[7] = { "?", "no glass coverage", "no room for the ray", "rejected", "debug view", "reflected", "WATER" };  // 0.5.239: + water
             std::uint32_t newest = 0;
             for (int i = 0; i < 64; ++i) newest = (std::max)(newest, r[i * 16]);
             REX::INFO("Starfield RT: [G3] crosshair over the last 64 frames (frame: stage | covered tagged hit fallback reflHit screenColour | "
@@ -135,7 +141,7 @@ namespace rt
                 float t, st, va, lum;
                 std::memcpy(&t, &e[3], 4); std::memcpy(&st, &e[5], 4); std::memcpy(&va, &e[6], 4); std::memcpy(&lum, &e[7], 4);
                 REX::INFO("Starfield RT: [G3]   {}: {:<19} | {}{}{}{}{}{} | fam {:2}, inst {}, {:.2f}, cand {}/{}, standoff {:.2f}, weight {:.2f}, lum {:.3f}",
-                    f, kStage[(std::min)(b & 15u, 5u)], (b & 16u) ? "C" : "-", (b & 32u) ? "T" : "-", (b & 64u) ? "H" : "-",
+                    f, kStage[(std::min)(b & 15u, 6u)], (b & 16u) ? "C" : "-", (b & 32u) ? "T" : "-", (b & 64u) ? "H" : "-",
                     (b & 512u) ? "F" : "-", (b & 128u) ? "R" : "-", (b & 256u) ? "S" : "-", (b >> 24) & 0x1Fu,
                     e[2] == 0xFFFFFFFFu ? -1 : static_cast<long long>(e[2]), t, e[4] & 0xFFFFu, e[4] >> 16, st, va, lum);
                 // 0.5.115: what the reflection ray hit
@@ -225,6 +231,13 @@ namespace rt
                     } else {
                         REX::INFO("Starfield RT: [lamps]       shadow ray ({:.2f} m): BLOCKED at {:.2f} m by instance {} (LOD dword {:#x}: family {}, material {})",
                             g(19), g(16), e[17], e[18], e[18] & 0x1Fu, (e[18] >> 13) & 0x7FFFu);
+                    }
+                    const int fl = static_cast<int>(g(15));  // 0.5.230: the near-lamp stretch, alpha-tested surfaces only
+                    if (fl & 4) {
+                        REX::INFO("Starfield RT: [lamps]       near-lamp stretch {:.2f}-{:.2f} m (grates, fences): {}", g(19),
+                            g(10) - (std::max)(0.3f, g(3) + 0.1f), (fl & 8) ? "BLOCKED by an alpha-tested surface" : "clear");
+                    } else {
+                        REX::INFO("Starfield RT: [lamps]       no near-lamp stretch (the shadow ray already runs to {:.2f} m of {:.2f})", g(19), g(10));
                     }
                 }
             }
@@ -592,7 +605,7 @@ namespace rt
             if (g_slotUsed[s]) {
                 const std::uint64_t a = g_stamps[s * 2], b = g_stamps[s * 2 + 1];
                 const double ms = b > a ? static_cast<double>(b - a) / g_ticksPerMs : -1.0;
-                if (ms >= 0.0 && ms < 1000.0) { g_gpuSum += ms; ++g_gpuN; }
+                if (ms >= 0.0 && ms < 1000.0) { g_gpuSum += ms; ++g_gpuN; soak::GpuMs(soak::kGpuReflections, ms); }
                 g_slotUsed[s] = false;
             }
             if (g_gpuN >= 600) {
@@ -615,6 +628,14 @@ namespace rt
     int CycleReflectionDebug()
     {
         const int cur = g_mode.load();
+        // 0.5.231: without bReflectionDebugViews, just RT reflections <-> the game's. The debug views (world normal, ...) hung
+        // the GPU 2 frames after switching to them (Va'ruun'kai, 0.5.230); not fixed yet.
+        if (!g_settings.debugViews) {
+            g_mode = cur == 5 ? 0 : 5;
+            g_gpuSum = 0.0;
+            g_gpuN = 0;
+            return g_mode.load();
+        }
         int i = 0;
         while (i < static_cast<int>(std::size(kCycle)) && kCycle[i] != cur) ++i;
         const int next = kCycle[(i + 1) % std::size(kCycle)];
@@ -1112,8 +1133,146 @@ namespace rt
         return g_giHaveHistory ? "applied" : "applied (no history: PerScene not in a known upload buffer)";
     }
 
+    // 0.5.208: soak monitor thumbnails (shaders/SoakThumb.hlsl): every frame, right after the last-frame image capture, a
+    // 384-pixel-wide picture of the lit image plus the reflection, GI and lamp luminance, copied into a 32-slot read-back
+    // ring and handed to the soak monitor (event pictures and its light watcher) once the GPU has finished that frame.
+    namespace
+    {
+        ComPtr<ID3D12RootSignature> g_thumbSig;
+        ComPtr<ID3D12PipelineState> g_thumbPso;
+        bool                        g_thumbTried = false;
+        ComPtr<ID3D12Resource>      g_thumbBuf;
+        std::uint64_t               g_thumbBufBytes = 0;
+        constexpr UINT              kThumbSlots = 32;
+        struct ThumbSlot
+        {
+            ComPtr<ID3D12Resource> rb;
+            const std::uint8_t*    mapped = nullptr;
+            std::uint64_t          bytes = 0, frame = ~0ull;
+            UINT                   tw = 0, th = 0, sw = 0, sh = 0, flags = 0;
+        };
+        ThumbSlot g_thumbRing[kThumbSlots];
+
+        bool CreateThumbPipeline(ID3D12Device* device)
+        {
+            D3D12_ROOT_PARAMETER p[6]{};
+            p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            p[0].Constants = { 0, 0, 16 };
+            p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            p[1].Descriptor = { 0, 0 };
+            for (UINT i = 0; i < 4; ++i) {
+                p[2 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+                p[2 + i].Descriptor = { i, 0 };
+            }
+            for (auto& q : p) q.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            const D3D12_ROOT_SIGNATURE_DESC desc{ 6, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+            ComPtr<ID3DBlob> blob, error;
+            if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+                FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_thumbSig)))) {
+                REX::WARN("Starfield RT: [soak] thumbnail root signature failed: no event pictures or light watcher");
+                return false;
+            }
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+            pd.pRootSignature = g_thumbSig.Get();
+            pd.CS = { g_SoakThumbCS, sizeof(g_SoakThumbCS) };
+            if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_thumbPso)))) {
+                REX::WARN("Starfield RT: [soak] thumbnail pipeline unavailable: no event pictures or light watcher");
+                return false;
+            }
+            return true;
+        }
+
+        void CollectThumbs(std::uint64_t frame)  // caller holds g_lock
+        {
+            for (;;) {
+                ThumbSlot* next = nullptr;
+                for (auto& s : g_thumbRing)
+                    if (s.frame != ~0ull && (!next || s.frame < next->frame)) next = &s;
+                if (!next || frame < next->frame + 3 || !FrameDone(next->frame)) return;
+                soak::NoteThumb(next->frame, next->mapped, static_cast<int>(next->tw), static_cast<int>(next->th), static_cast<int>(next->sw),
+                    static_cast<int>(next->sh), next->flags);
+                next->frame = ~0ull;
+            }
+        }
+
+        // Records the thumbnail of `frame`. The final image (g_giPrevColor) must be in NON_PIXEL_SHADER_RESOURCE.
+        void RecordSoakThumb(ID3D12Device* device, ID3D12GraphicsCommandList* list, std::uint64_t frame, UINT width, UINT height, UINT pitch)
+        {
+            if (!soak::Enabled() || !soak::GetSettings().thumbnails || !frame || !g_giPrevColor) return;  // 0.5.209: + switch
+            soak::CpuScope cpu(soak::kCpuSoak);
+            CollectThumbs(frame);
+            if (!g_thumbTried) {
+                g_thumbTried = true;
+                CreateThumbPipeline(device);
+            }
+            if (!g_thumbPso) return;
+            const UINT tw = 384, th = std::clamp((tw * height + width / 2) / (std::max)(width, 1u), 64u, 384u);
+            const std::uint64_t bytes = std::uint64_t(tw) * th * 12;
+            if (bytes > g_thumbBufBytes) {
+                Retire(std::move(g_thumbBuf));
+                if (!CreateBuffer(device, bytes, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_thumbBuf)) {
+                    g_thumbBufBytes = 0;
+                    return;
+                }
+                g_thumbBufBytes = bytes;
+            }
+            ThumbSlot* slot = nullptr;
+            for (auto& s : g_thumbRing) if (s.frame == ~0ull) { slot = &s; break; }
+            if (!slot) return;  // the GPU is far behind: no thumbnail this frame
+            if (slot->bytes < bytes) {
+                slot->rb.Reset();
+                slot->mapped = nullptr;
+                D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC bd{};
+                bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                bd.Width = bytes;
+                bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+                bd.SampleDesc.Count = 1;
+                bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                void* m = nullptr;
+                if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot->rb))) ||
+                    FAILED(slot->rb->Map(0, nullptr, &m)) || !m) {
+                    slot->rb.Reset();
+                    slot->bytes = 0;
+                    return;
+                }
+                slot->mapped = static_cast<const std::uint8_t*>(m);
+                slot->bytes = bytes;
+            }
+            auto rowPitch = [](UINT w) { return (w * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1); };
+            const bool refl = g_out && g_reflAllocW && g_mode.load() == 5;
+            const bool gi = g_giOut && g_giAllocW && g_giMode.load() != 0;
+            const bool lamp = g_dlDiff && g_dlW && g_dlMode.load() != 0;
+            const UINT flags = (refl ? 1u : 0u) | (gi ? 2u : 0u) | (lamp ? 4u : 0u);
+            const UINT c[16] = { width, height, pitch, tw, th, flags,
+                g_reflAllocW, g_reflAllocH, rowPitch(g_reflAllocW), g_giAllocW, g_giAllocH, rowPitch(g_giAllocW), g_dlW, g_dlH, rowPitch(g_dlW), 0u };
+            list->SetComputeRootSignature(g_thumbSig.Get());
+            list->SetPipelineState(g_thumbPso.Get());
+            list->SetComputeRoot32BitConstants(0, 16, c, 0);
+            list->SetComputeRootShaderResourceView(1, g_giPrevColor->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(2, g_thumbBuf->GetGPUVirtualAddress());
+            const D3D12_GPU_VIRTUAL_ADDRESS stand = g_thumbBuf->GetGPUVirtualAddress();  // never read when its flag is clear
+            list->SetComputeRootUnorderedAccessView(3, refl ? g_out->GetGPUVirtualAddress() : stand);
+            list->SetComputeRootUnorderedAccessView(4, gi ? g_giOut->GetGPUVirtualAddress() : stand);
+            list->SetComputeRootUnorderedAccessView(5, lamp ? g_dlDiff->GetGPUVirtualAddress() : stand);
+            rt::DredMark(list, L"SFRT Reflections soakThumb #1");
+            list->Dispatch((tw + 7) / 8, (th + 7) / 8, 1);
+            D3D12_RESOURCE_BARRIER b = Transition(g_thumbBuf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->ResourceBarrier(1, &b);
+            list->CopyBufferRegion(slot->rb.Get(), 0, g_thumbBuf.Get(), 0, bytes);
+            b = Transition(g_thumbBuf.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->ResourceBarrier(1, &b);
+            slot->frame = frame;
+            slot->tw = tw;
+            slot->th = th;
+            slot->sw = width;
+            slot->sh = height;
+            slot->flags = flags;
+        }
+    }
+
     const char* RecordGiCapture(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* target, std::uint32_t depthIndex,
-        std::uint32_t momentIndex, D3D12_GPU_VIRTUAL_ADDRESS perSceneNow)
+        std::uint32_t momentIndex, D3D12_GPU_VIRTUAL_ADDRESS perSceneNow, std::uint64_t frame)
     {
         // 0.4.4: also captured for reflections alone (their on-screen hits use it).
         if ((g_giMode.load() == 0 || g_settings.giScreenLight <= 0.0f) && g_mode.load() != 5) return "off";
@@ -1196,6 +1355,7 @@ namespace rt
         list->SetComputeRootShaderResourceView(19, in.tlas);
         rt::DredMark(list, L"SFRT Reflections giCapturePso #8");
         list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+        RecordSoakThumb(device, list, frame, width, height, pitch);  // 0.5.208 (g_giPrevColor is still a shader resource here)
         {
             const D3D12_RESOURCE_BARRIER b[2] = {
                 Transition(g_giPrev.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -1476,6 +1636,8 @@ namespace rt
         if (!g_lightsZeroable.load()) return "skipped: the game's lamp list isn't CPU-writable here (its lamps can't be switched off)";
 
         const UINT width = static_cast<UINT>(d0.Width), height = d0.Height;
+        g_dlW = width;  // 0.5.208: for the soak thumbnails
+        g_dlH = height;
         const UINT pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
         const UINT tilesX = (width + 15) / 16, tilesY = (height + 15) / 16;
         const std::uint64_t need = std::uint64_t(pitch) * height, tilesNeed = std::uint64_t(tilesX) * tilesY * 528;  // 0.5.18: near + far lists per tile
@@ -1534,7 +1696,7 @@ namespace rt
             UINT smoothTypes; float glassRoughScale; UINT vegCount, alphaParamsCount;
             UINT glassDepth, glassMoments; float glassStrength, glassMinCoverage; float localScale; UINT localShadows;
         } c{ width, height, 0u, pitch, g_settings.maxDistance, 1.0f, records ? in.materialCount : 0u, 0u,
-             (std::max)(g_settings.rtLampRadius, 0.0f), 0.0f,  // 0.5.79: sun field = lamp radius (soft lamp shadows)
+             (std::max)(g_settings.rtLampRadius, 0.0f), (std::max)(g_settings.rtLampAlphaRadius, 0.0f),  // 0.5.79: sun field = lamp radius; 0.5.234: ambient field = grate radius
              0.0f, 0.0f, 0.0f, 0.0f, g_dlFrame++, 0.0f, 1u, 0u, 0.0f,
              records && in.vegMaterials ? in.vegMaterialCount : 0u, records && in.alphaParams ? in.alphaParamsCount : 0u,
              tilesX, 0u, (std::max)(g_settings.rtLampScale, 0.0f), 0.0f,
@@ -1655,7 +1817,7 @@ namespace rt
         if (t.used[old]) {
             const std::uint64_t a = t.stamps[old * 2], b = t.stamps[old * 2 + 1];
             const double ms = b > a ? static_cast<double>(b - a) / g_ticksPerMs : -1.0;
-            if (ms >= 0.0 && ms < 1000.0) { t.sum += ms; ++t.n; }
+            if (ms >= 0.0 && ms < 1000.0) { t.sum += ms; ++t.n; soak::GpuMs(static_cast<soak::GpuChannel>(soak::kGpuGi + ch), ms); }  // 0.5.205
             t.used[old] = false;
         }
         if (t.n >= 600) {
@@ -1715,6 +1877,12 @@ namespace rt
 
     // 0.5.192: Numpad 5 steps the lamps at reflection / GI / glass hits: 100% -> 50% -> 25% -> off -> 100%. Returns the new
     // scale (0 = off). Owner: a Cydonia hangar looked right with them off, but reflections lost too much.
+    float LocalLightScaleNow()  // 0.5.206
+    {
+        std::lock_guard lock(g_lock);
+        return g_settings.localLights ? g_settings.localLightScale : 0.0f;
+    }
+
     float CycleLocalLights()
     {
         std::lock_guard lock(g_lock);
@@ -1822,10 +1990,16 @@ namespace rt
              (in.contactData ? 1u : 0u) | (g_settings.hitShadows ? 0u : 4u) | (g_settings.thinGlass == 2 ? 8u : 0u) |
              (g_settings.thinGlassFallback ? 0u : 512u) | (g_settings.thinGlassScoreGate && g_glassScorePso ? 0u : 1024u) |
                  (g_settings.reflectSmoke ? 4096u : 0u) |  // 0.5.71
-                  (g_settings.thinGlassStandoffScore && g_glassScorePso ? 0u : 65536u),  // 0.5.96: per-object standoff
+                  (g_settings.thinGlassStandoffScore && g_glassScorePso ? 0u : 65536u) |  // 0.5.96: per-object standoff
+                  (g_settings.waterReflections ? (1u << 22) : 0u),  // 0.5.236: RT water reflections
              g_settings.sunIntensity, g_settings.ambient,
-             0.0f, 0.0f, g_settings.probeAmbient, 0.0f, g_glassFrame++,
-             (std::max)(g_settings.thinGlassBlurPx, 0.0f) * static_cast<float>(height) / 1440.0f, 1u, 0u, 0.0f,  // 0.5.70: blur radius
+             0.0f, 0.0f, g_settings.probeAmbient, (std::clamp)(g_settings.waterReplace, 0.0f, 1.0f), g_glassFrame++,  // 0.5.236: minWeight = water replace
+             (std::max)(g_settings.thinGlassBlurPx, 0.0f) * static_cast<float>(height) / 1440.0f, 1u,
+             static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterStrength, 0.0f, 8.0f))) |
+                 (static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterWaves, 0.0f, 1.0f))) << 16),
+             std::bit_cast<float>(static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterRough, 0.0f, 1.0f))) |
+                 (static_cast<UINT>(DirectX::PackedVector::XMConvertFloatToHalf((std::clamp)(g_settings.waterBase, 0.0f, 1.0f))) << 16)),
+             // 0.5.236: water strength / roughness; 0.5.237: + wave slope; 0.5.239: + reflectivity (half floats)
              records && in.vegMaterials ? in.vegMaterialCount : 0u, records && in.alphaParams ? in.alphaParamsCount : 0u,
              depthIndex, momentIndex, (std::max)(g_settings.thinGlassStrength, 0.0f), g_settings.thinGlassMinCoverage,
              (std::max)(g_settings.localLightScale, 0.0f), PackLocalShadows() };
@@ -1904,7 +2078,9 @@ namespace rt
             u.UAV.pResource = g_glassBuf.Get();
             list->ResourceBarrier(1, &u);
             // 0.5.126: the drawn-solid bits (u1 for this dispatch only; the score update doesn't use the reflection buffer)
-            if (!g_solidBits && !CreateBuffer(device, kGlassStatCap / 8, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_solidBits))
+            // 0.5.225: + 128 KB: 1 bit per material (family << 15 | material index), the per-material memory
+            // 0.5.227: + 64 KB: 1 bit per record, "known see-through" (scored see-through; the material bit doesn't apply)
+            if (!g_solidBits && !CreateBuffer(device, kGlassStatCap / 8 + kSolidMaterialBytes + kGlassStatCap / 8, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_solidBits))
                 g_solidBits.Reset();
             if (g_solidBits) {
                 list->SetComputeRootUnorderedAccessView(14, g_solidBits->GetGPUVirtualAddress());

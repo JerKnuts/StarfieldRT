@@ -34,10 +34,19 @@ cbuffer Params : register(b0)
     uint Slot;           // 0.5.50
     uint Frame;          // 0.5.51: frame number (low 32 bits, never 0)
     uint Dump;           // 0.5.53: 1 = copy this instance's records to SlotState 8192 + Slot * 176 (probe)
+    // 0.5.215: shadow copy guard. GuardOn = 1: this copy's usual object-space box (learned on the CPU from earlier frames,
+    // already widened by a margin). A skinned vertex outside it (a bone palette the game hasn't updated for a distant
+    // character, a half-written mesh) is pulled onto the box, and a non-finite one to the box centre, so a 1.5 m character
+    // can no longer cast a 30 m blob. The bounds below are still measured on the raw positions, so the soak monitor sees it.
+    uint  GuardOn;
+    float GuardMinX, GuardMinY, GuardMinZ, GuardMaxX, GuardMaxY, GuardMaxZ;
 };
 cbuffer PerScene : register(b1) { float4 PerSceneRows[1]; };  // row 0 = camera world position
 
 static const uint  kFrozenFrames = 60;
+// 0.5.208: soak monitor: each slot's object-space bounds (cm, int) in two banks by frame parity, 32 B per slot:
+// stamp (Frame), min xyz, max xyz, count of non-finite positions. Thread 0 resets the other bank's entry for next frame.
+static const uint  kBoundsOff = 8192u + 128u * 176u + 128u * 32u;
 static const float kFrozenRadius = 6.0f;
 
 static const uint kBindlessBase = 32768;
@@ -104,17 +113,75 @@ void main(uint3 tid : SV_DispatchThreadID)
         SlotState.Store3(sw, asuint(sig));
         SlotState.Store3(sw + 12, uint3(count, Instance, Frame));  // 0.5.204: + frame written
     }
+    if (v == 0)
+    {
+        const uint nb = kBoundsOff + ((Frame + 1u) & 1u) * 4096u + Slot * 32u;
+        SlotState.Store4(nb, uint4(Frame + 1u, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu));
+        SlotState.Store4(nb + 16u, uint4(0x80000000u, 0x80000000u, 0x80000000u, 0u));
+    }
     if (v >= VertexCount)
         return;
-    Out.Store3(v * 12, asuint(frozen ? 0.0f.xxx : SkinVertex(v)));
+    const float3 p = frozen ? 0.0f.xxx : SkinVertex(v);
+    float3 o = p;
+    bool guarded = false;
+    if (!frozen && GuardOn != 0u)  // 0.5.215
+    {
+        // 0.5.217: the box is the mesh's own bind-pose extent (every bind position fits in +-scale * 32767), widened by half
+        // plus 0.5 m, instead of a size learned on the CPU: that learning also took in frames where a copy had collapsed,
+        // learned "usually 0.1 m" for whole bodies, and then squeezed normal characters into it (shadows missing limbs).
+        const uint gh = Lods.Load(Instance * 80 + 4) == Mesh ? Lods.Load(Instance * 80 + 8) : Meshes.Load(Mesh * 52);  // 0.5.219: as SkinVertex
+        float bs = abs(asfloat(Meshes.Load(Mesh * 52 + 48))) * (((gh & 0x40000000u) != 0u) ? 2.0f : 1.0f) * 32767.0f;
+        if (!isfinite(bs) || bs > 1.0e3f)
+            bs = 1.0e3f;
+        const float lim = bs * 1.5f + 0.5f;
+        const float3 gmin = -lim.xxx, gmax = lim.xxx;
+        if (any(!isfinite(p)))
+            o = (gmin + gmax) * 0.5f;
+        else
+            o = clamp(p, gmin, gmax);
+        guarded = any(o != p);
+    }
+    else if (!frozen && any(!isfinite(p)))
+    {
+        o = 0.0f.xxx;  // 0.5.215: never a NaN into a BLAS build
+    }
+    Out.Store3(v * 12, asuint(o));
+    if (!frozen)  // 0.5.208
+    {
+        const uint b = kBoundsOff + (Frame & 1u) * 4096u + Slot * 32u;
+        if (guarded)
+            SlotState.InterlockedAdd(b + 28u, 0x10000u);  // 0.5.215: high half = vertices the guard pulled in
+        if (any(!isfinite(p)))
+        {
+            SlotState.InterlockedAdd(b + 28u, 1u);
+        }
+        else
+        {
+            const int3 q = int3(clamp(p * 100.0f, -2.0e9f, 2.0e9f));
+            SlotState.InterlockedMin(b + 4u, q.x);
+            SlotState.InterlockedMin(b + 8u, q.y);
+            SlotState.InterlockedMin(b + 12u, q.z);
+            SlotState.InterlockedMax(b + 16u, q.x);
+            SlotState.InterlockedMax(b + 20u, q.y);
+            SlotState.InterlockedMax(b + 24u, q.z);
+        }
+    }
 }
 
 float3 SkinVertex(uint v)
 {
     const uint mb = Mesh * 52;
-    const uint posHandle = Lods.Load(Instance * 80 + 8);
-    const bool preSkinned = (posHandle & 0x40000000u) != 0;
-    float scale = asfloat(Meshes.Load(mb + 48)) * (preSkinned ? 2.0f : 1.0f);
+    // 0.5.219: positions from the same mesh as the triangles. Since 0.5.197 a copy uses LOD entry 1's mesh (its index list,
+    // vertex count and weights), but the positions still came from entry 0's handle: the level the game draws, which up
+    // close is a different, more detailed mesh. Far away both are the same level and the shadow looked right; up close the
+    // body came apart (owner: shadows lose arms and legs as you get closer). Entry 0's handle is still used when the copy's
+    // mesh is entry 0's (it may be the game's own skinned output, bit 30); otherwise the mesh record's own handle (bind
+    // pose, skinned here; its bit 30 means scale x2 only).
+    const bool fromLod = Lods.Load(Instance * 80 + 4) == Mesh;
+    const uint posHandle = fromLod ? Lods.Load(Instance * 80 + 8) : Meshes.Load(mb);
+    const bool x2 = (posHandle & 0x40000000u) != 0;
+    const bool preSkinned = fromLod && x2;
+    float scale = asfloat(Meshes.Load(mb + 48)) * (x2 ? 2.0f : 1.0f);
     if (!isfinite(scale) || abs(scale) > 1.0e3f)
         scale = 0.0f;  // 0.2.35: garbage mesh record -> collapse to a point instead of NaN
     ByteAddressBuffer vb = ResourceDescriptorHeap[kBindlessBase + (posHandle & 0x3FFFu)];
@@ -148,6 +215,15 @@ float3 SkinVertex(uint v)
         }
         if (wsum > 0.0f)
             o = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+    }
+    else if (!preSkinned && bones != 0 && first < TransformCount)
+    {
+        // 0.5.220: a rigid attachment (cups, briefcases, gear): bones but no weight list. The game moves it with its one bone;
+        // here it stayed in its rest position at the character's feet, so its shadow (and its reflection) was missing
+        // (probes: the camera ray passed through a carried cup and hit the wall behind; record with 1 bone, no weights).
+        const uint tb = first * 48;
+        const float4 r0 = asfloat(Transforms.Load4(tb)), r1 = asfloat(Transforms.Load4(tb + 16)), r2 = asfloat(Transforms.Load4(tb + 32));
+        o = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
     }
     // Garbage guard (a degenerate triangle is harmless; NaN/huge positions are not). 0.3.2: was 10 km. Right after a load
     // the bone data can be garbage for a few frames; vertices skinned tens of metres away made triangles spanning the

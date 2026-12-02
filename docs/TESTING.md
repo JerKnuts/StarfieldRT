@@ -52,6 +52,15 @@ Save the screenshots as `<version>\RT01-on.png`, `RT01-off.png` and so on, in a 
 
 For a release run, also do the routine once at High and once at Ultra (Gameplay Options > Starfield RT > Ray Tracing Quality), with Frame Generation off.
 
+## The soak run (0.5.205)
+
+For the 0.6.0 gate: an hour of normal play on Ultra with the soak monitor on (`[Soak] bSoakMonitor=1`, the default in the dev ini).
+
+1. Play normally: Neon, New Atlantis, outdoors, a few save/loads, fast travel, menus, photo mode, a screenshot, alt-tab. Half the time with Frame Generation on, half off.
+2. Stand still or walk slowly for a few seconds now and then, in places with lots of shadows: the pop watcher only judges frames where the screen holds still.
+3. Whenever you see something wrong (a pop, a flicker, a character shadow freaking out, a shadow from nothing), press **Alt+Numpad .** right away. Say what it was afterwards, with the time if you can.
+4. Afterwards, from the source folder: `py -3 tools\soak_report.py`. It reads the newest soak log and writes `Soak Report <time>.md` and `.html` next to it in `SFSE\Logs\Starfield RT Logs\`. Send the report path (and the soak log, if asked).
+
 ## Record
 
 Add a line after each run.

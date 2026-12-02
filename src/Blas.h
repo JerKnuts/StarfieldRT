@@ -13,6 +13,8 @@ namespace rt
     {
         bool enabled = true;
         int  buildsPerFrame = 128;   // BLAS builds recorded per frame at most
+        bool skinGuard = true;       // 0.5.215: [RT] bCharacterShadowGuard: keep character shadow copies inside their usual box
+        bool holdScene = true;       // 0.5.216: [RT] bHoldSceneChanges: keep an object's last mesh until the new one's BLAS is ready; sticky kind
         int  budgetMB = 2048;       // total BLAS memory cap
         int  scanInterval = 10;     // frames between mesh-record scans (0.5.11: 60 -> 10, less pop-in)
         bool poolOnly = false;      // 0.1.27: default off (1 = only meshes whose positions live in the persistent geometry pool)

@@ -1,4 +1,4 @@
-# Starfield RT 0.5.204
+# Starfield RT 0.5.242
 
 An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global illumination** to Starfield, with optional **DLSS Ray Reconstruction**. It needs a DXR 1.1 GPU.
 
@@ -48,6 +48,8 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 - Plugin log: `Documents\My Games\Starfield\SFSE\Logs\Starfield RT.log`. It shows the settings, the scene size, `PERF` timing lines, and DRED reports after a GPU crash. Each game start moves the previous run's log to `Logs\Starfield RT Logs\`, named by the time that run ended. The newest 30 are kept.
 - Crash logs: `Documents\My Games\Starfield\SFSE\Crashlogs\`
 - **Numpad .** (probe) logs what the ray through the crosshair hits and what blocks its sunlight. Take a screenshot at the same moment.
+- **Overlay** (**F7**, `[Overlay]`): a see-through, always-on-top window over the game with RT on/off, quality, fps, VRAM, RAM, the RT GPU time per pass, DLSS/RR/Frame Generation state, everything the soak monitor finds and every on-screen notification (newest first), and a second page (Ctrl+F7) listing every hotkey with its current setting. It never takes focus from the game; drag its title bar to move it (the position is saved), drag its bottom-right corner to resize it, and scroll with the mouse wheel. It needs borderless or windowed mode.
+- **Soak monitor** (for long test runs, `[Soak] bSoakMonitor=1`): a second log, `Logs\Starfield RT Logs\Soak <start time>.log`, with a heartbeat every second (frame times, GPU time per pass, memory, scene and character counts), every shadow pop and flicker it sees on screen with what changed in the scene at that moment, automatic probes, hitches, loads and Ray Reconstruction changes. **Alt+Numpad .** marks a moment you saw something. `py -3 tools\soak_report.py` turns the newest soak log into a report (`.md` and `.html` next to the log).
 - If something is missing, an on-screen warning says why once a save is loaded: a GPU without DXR 1.1 means RT stays off, and wrong Streamline files mean Ray Reconstruction stays off.
 
 ## Building

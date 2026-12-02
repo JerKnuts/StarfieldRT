@@ -15,6 +15,10 @@
 #include <RE/C/CreationRenderer.h>
 #include <RE/T/TESGlobal.h>
 #include <RE/P/PlayerCharacter.h>  // 0.5.156: in-world check for start-up warnings
+#include <RE/U/UI.h>               // 0.5.208: menus for the soak monitor
+#include <RE/B/BGSLocation.h>
+#include <RE/T/TESObjectCELL.h>
+#include <RE/T/TESWorldSpace.h>
 #include <RE/B/BSTEvent.h>        // 0.3.1: on-screen hotkey messages
 #include <RE/B/BSFixedString.h>
 #include <Windows.h>
@@ -28,6 +32,10 @@
 #include "Reflections.h"
 #include "GpuTimer.h"
 #include "StreamlineHooks.h"  // 0.4.11
+#include "Soak.h"  // 0.5.205: soak monitor
+#include "Overlay.h"  // 0.5.206: overlay window
+#include <psapi.h>
+#include <chrono>
 
 #include <algorithm>
 #include <array>
@@ -44,6 +52,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>  // 0.5.233
 #include <utility>
 #include <vector>
 
@@ -112,6 +121,13 @@ namespace
         { "ForwardBlendedCorrection", 0x4ED9AF0, 0x2AC16A0 },
         { "ForwardBlendedCopyToDest", 0x4ED9CA0, 0x2B7AAE0 },
         { "ForwardBlendedAlphaOutput", 0x4ED9E20, 0x2AC5350 },
+        // 0.5.228: the water surface pass (tools/pass_vtables.py "Water"). It reads the game's reflection probes, which are
+        // blanked while RT reflections are on: water reflected black (flat dark navy, no wave highlights). It keeps them.
+        { "Water", 0x4EE3618, 0x2B737F0 },
+        // 0.5.229: the other water passes (0.5.228's Water hook alone didn't change the flat water): they keep the probes too.
+        { "WaterPrepare", 0x4EE3660, 0x2B733C0 },
+        { "WaterMV", 0x4EE36A8, 0x2B748C0 },
+        { "WaterRenderGraph", 0x4EE36F0, 0x2A53BB0 },
     };
     constexpr std::size_t kFirstGlassPass = 23;  // index of "Forward" above (0.2.38)
     constexpr std::size_t kShadowCandidateEnd = 22;   // one past SetupDynamicShadow (F3 skip-test range)
@@ -335,6 +351,78 @@ namespace
     // turns every effect on). Kept off across Gameplay Options changes and save loads until F8 is pressed again.
     std::atomic<bool> g_masterOff{ false };
     int g_masterKey = VK_F8;  // [RT] iMasterToggleKey
+    rt::overlay::Settings g_overlaySettings;  // 0.5.206
+
+    // ---------------- 0.5.208: place and menus for the soak monitor (read on the game's main thread) ----------------
+    bool MenuOpenGuarded(const RE::UI* ui, const RE::BSFixedString* name, bool& open)
+    {
+        __try {
+            open = ui->IsMenuOpen(*name);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    // 0.5.210: the player's location (the game's own function), cell and worldspace names; SEH-guarded (raw pointers only)
+    bool PlaceGuarded(RE::PlayerCharacter* player, const char** loc, const char** cell, const char** world, bool* interior)
+    {
+        __try {
+            if (RE::BGSLocation* l = player->GetCurrentLocation()) *loc = l->GetFullName();
+            if (RE::TESObjectCELL* c = player->parentCell) {
+                *cell = c->GetFullName();
+                *interior = c->IsInterior();
+                if (c->cellWorldspace) *world = c->cellWorldspace->GetFullName();
+            }
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    std::atomic<bool> g_gameStateQueued{ false };
+    std::atomic<bool> g_menuCheckBroken{ false };
+
+    void PollGameState()
+    {
+        if (g_gameStateQueued.exchange(true)) return;
+        const auto* tasks = SFSE::GetTaskInterface();
+        if (!tasks) { g_gameStateQueued = false; return; }
+        tasks->AddTask([] {
+            rt::soak::GameState g;
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                const char *loc = nullptr, *cell = nullptr, *world = nullptr;
+                bool interior = false;
+                if (PlaceGuarded(player, &loc, &cell, &world, &interior)) {
+                    if (loc && *loc) g.location = loc;
+                    if (cell && *cell) g.cell = cell;
+                    else if (world && *world) g.cell = world;
+                    g.interior = interior;
+                }
+            }
+            if (!g_menuCheckBroken.load()) {
+                static const char* const kMenus[] = { "PauseMenu", "PhotoModeMenu", "LoadingMenu", "DataMenu", "InventoryMenu", "GalaxyStarMapMenu",
+                    "Console", "DialogueMenu", "ContainerMenu", "BarterMenu", "SpaceshipEditorMenu", "MainMenu", "LevelUpMenu", "SkillsMenu",
+                    "BSMissionMenu", "PickpocketMenu", "WorkshopMenu", "CraftingMenu", "SleepWaitMenu", "FavoritesMenu" };
+                static std::vector<RE::BSFixedString> names(std::begin(kMenus), std::end(kMenus));
+                if (const auto* ui = RE::UI::GetSingleton()) {
+                    for (std::size_t i = 0; i < names.size(); ++i) {
+                        bool open = false;
+                        if (!MenuOpenGuarded(ui, &names[i], open)) {
+                            g_menuCheckBroken = true;
+                            REX::WARN("Starfield RT: [soak] the menu check failed; menus aren't tracked from now on");
+                            break;
+                        }
+                        if (open) g.menus += (g.menus.empty() ? "" : ", ") + std::string(kMenus[i]);
+                    }
+                }
+            }
+            rt::soak::NoteGameState(g);
+            g_gameStateQueued = false;
+        });
+    }
+    std::vector<std::pair<std::string, std::string>> OverlayLive();  // 0.5.206: defined near the end of the file
+    std::vector<rt::overlay::Row> OverlayKeys();
     // 0.5.92: Gameplay Options "Ray Tracing" On/Off asks the F8 code (input thread) to switch: -1 nothing, 0 off, 1 on.
     std::atomic<int> g_menuRtRequest{ -1 };
     struct MasterState
@@ -415,6 +503,9 @@ namespace
         rt::SetBlasSettings(blas);
         rt::SetSunShadowSettings(sun);
         rt::SetReflectionSettings(refl);
+        if (reflQuality != g_appliedRefl || shadowQuality != g_appliedShadow)  // 0.5.208
+            rt::soak::SettingsSnapshot(std::format("quality ({}): reflections {} -> {}, shadows {} -> {} (0 off, 1 low, 2 medium, 3 high, 4 ultra, -1 custom)",
+                source, g_appliedRefl, reflQuality, g_appliedShadow, shadowQuality));
         g_appliedRefl = reflQuality;
         g_appliedShadow = shadowQuality;
         static constexpr const char* kLevel[6] = { "custom", "off", "low", "medium", "high", "ultra" };
@@ -516,6 +607,8 @@ namespace
         rt::BlasSettings blas;
         blas.enabled = GetPrivateProfileIntW(L"RT", L"bEnableBLAS", 1, ini.c_str()) != 0;
         blas.buildsPerFrame = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBuildsPerFrame", 128, ini.c_str()));
+        blas.skinGuard = GetPrivateProfileIntW(L"RT", L"bCharacterShadowGuard", 1, ini.c_str()) != 0;  // 0.5.215
+        blas.holdScene = GetPrivateProfileIntW(L"RT", L"bHoldSceneChanges", 1, ini.c_str()) != 0;  // 0.5.216
         blas.budgetMB = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iBlasBudgetMB", 2048, ini.c_str()));
         blas.tlasEnabled = GetPrivateProfileIntW(L"RT", L"bEnableTLAS", 1, ini.c_str()) != 0;
         blas.poolOnly = GetPrivateProfileIntW(L"RT", L"bBlasPoolOnly", 0, ini.c_str()) != 0;  // 0.1.27: default 0
@@ -583,12 +676,53 @@ namespace
         g_sunToggleKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSunToggleKey", VK_NUMPAD3, ini.c_str()));
         g_probeKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iProbeKey", VK_DECIMAL, ini.c_str()));
         g_verboseLog = GetPrivateProfileIntW(L"Debug", L"bVerboseLog", 0, ini.c_str()) != 0;  // 0.5.156
+        {
+            // 0.5.205: soak monitor ([Soak] section): a second log for long test runs, read by tools\soak_report.py
+            rt::soak::Settings soak;
+            soak.enabled = GetPrivateProfileIntW(L"Soak", L"bSoakMonitor", 0, ini.c_str()) != 0;
+            soak.sweepSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakSweepSeconds", 10, ini.c_str()));
+            soak.probeGapSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakProbeGapSeconds", 3, ini.c_str()));
+            wchar_t sbuf[32]{};
+            GetPrivateProfileStringW(L"Soak", L"fSoakPopStep", L"0.20", sbuf, 32, ini.c_str());
+            soak.popStep = std::clamp(static_cast<float>(_wtof(sbuf)), 0.05f, 0.9f);
+            GetPrivateProfileStringW(L"Soak", L"fSoakLightStep", L"1.0", sbuf, 32, ini.c_str());  // 0.5.208
+            soak.lightStep = std::clamp(static_cast<float>(_wtof(sbuf)), 0.25f, 4.0f);
+            soak.pictureGapSeconds = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakPictureGapSeconds", 2, ini.c_str()));
+            soak.maxPictures = static_cast<int>(GetPrivateProfileIntW(L"Soak", L"iSoakMaxPictures", 400, ini.c_str()));
+            soak.thumbnails = GetPrivateProfileIntW(L"Soak", L"bSoakThumbnails", 1, ini.c_str()) != 0;  // 0.5.209
+            soak.characterSizes = GetPrivateProfileIntW(L"Soak", L"bSoakCharacterSizes", 1, ini.c_str()) != 0;
+            soak.gameState = GetPrivateProfileIntW(L"Soak", L"bSoakGameState", 1, ini.c_str()) != 0;
+            REX::INFO("Starfield RT: settings [Soak] bSoakMonitor={} iSoakSweepSeconds={} iSoakProbeGapSeconds={} fSoakPopStep={:.2f}",
+                soak.enabled, soak.sweepSeconds, soak.probeGapSeconds, soak.popStep);
+            if (soak.enabled) {
+                if (const auto dir = SFSE::log::log_directory()) rt::soak::Init(*dir, soak, ini);
+            }
+        }
+        {
+            // 0.5.206: overlay window ([Overlay] section), opened at the first frame
+            auto& o = g_overlaySettings;
+            o.enabled = GetPrivateProfileIntW(L"Overlay", L"bOverlay", 1, ini.c_str()) != 0;
+            o.key = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayKey", VK_F7, ini.c_str()));
+            o.startVisible = GetPrivateProfileIntW(L"Overlay", L"bOverlayStartVisible", 1, ini.c_str()) != 0;
+            o.hideWhenGameInactive = GetPrivateProfileIntW(L"Overlay", L"bOverlayHideWhenGameInactive", 1, ini.c_str()) != 0;
+            wchar_t obuf[32]{};
+            GetPrivateProfileStringW(L"Overlay", L"fOverlayOpacity", L"0.88", obuf, 32, ini.c_str());
+            o.opacity = static_cast<float>(_wtof(obuf));
+            o.x = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayX", -1, ini.c_str()));
+            o.y = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayY", -1, ini.c_str()));
+            o.w = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayWidth", 620, ini.c_str()));
+            o.h = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayHeight", 820, ini.c_str()));
+            o.ini = ini;
+            REX::INFO("Starfield RT: settings [Overlay] bOverlay={} iOverlayKey={:#x} bOverlayStartVisible={} fOverlayOpacity={:.2f}",
+                o.enabled, o.key, o.startVisible, o.opacity);
+        }
         g_reflectDebugKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionDebugKey", VK_NUMPAD0, ini.c_str()));
         {
             rt::ReflectionSettings refl;
             wchar_t buf[32]{};
             GetPrivateProfileStringW(L"Debug", L"fReflectionDebugScale", L"1.0", buf, 32, ini.c_str());
             refl.debugScale = static_cast<float>(_wtof(buf));
+            refl.debugViews = GetPrivateProfileIntW(L"Debug", L"bReflectionDebugViews", 0, ini.c_str()) != 0;  // 0.5.231
             refl.maxDistance = static_cast<float>(GetPrivateProfileIntW(L"RT", L"iReflectionRayLength", 3000, ini.c_str()));
             GetPrivateProfileStringW(L"Debug", L"fReflectionSunIntensity", L"1.0", buf, 32, ini.c_str());
             refl.sunIntensity = static_cast<float>(_wtof(buf));
@@ -663,6 +797,19 @@ namespace
             refl.rtLampScale = static_cast<float>(_wtof(buf));
             GetPrivateProfileStringW(L"RT", L"fRTLampSoftness", L"0.25", buf, 32, ini.c_str());  // 0.5.79
             refl.rtLampRadius = static_cast<float>(_wtof(buf));
+            refl.waterReflections = GetPrivateProfileIntW(L"RT", L"bRTWaterReflections", 1, ini.c_str()) != 0;  // 0.5.236
+            GetPrivateProfileStringW(L"RT", L"fRTWaterStrength", L"1.0", buf, 32, ini.c_str());
+            refl.waterStrength = static_cast<float>(_wtof(buf));
+            GetPrivateProfileStringW(L"RT", L"fRTWaterRoughness", L"0.08", buf, 32, ini.c_str());
+            refl.waterRough = static_cast<float>(_wtof(buf));
+            GetPrivateProfileStringW(L"RT", L"fRTWaterWaves", L"0.15", buf, 32, ini.c_str());  // 0.5.237
+            refl.waterWaves = static_cast<float>(_wtof(buf));
+            GetPrivateProfileStringW(L"RT", L"fRTWaterReflectivity", L"0.35", buf, 32, ini.c_str());  // 0.5.239
+            refl.waterBase = static_cast<float>(_wtof(buf));
+            GetPrivateProfileStringW(L"RT", L"fRTWaterReplace", L"0.6", buf, 32, ini.c_str());
+            refl.waterReplace = static_cast<float>(_wtof(buf));
+            GetPrivateProfileStringW(L"RT", L"fRTLampGrateSoftness", L"0.012", buf, 32, ini.c_str());  // 0.5.234
+            refl.rtLampAlphaRadius = static_cast<float>(_wtof(buf));
             g_rtLampKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRTLampKey", VK_NUMPAD2, ini.c_str()));
             g_reflBrighterKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionBrighterKey", VK_ADD, ini.c_str()));
             g_reflDarkerKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionDarkerKey", VK_SUBTRACT, ini.c_str()));
@@ -949,6 +1096,9 @@ namespace
     // While GatherIndirect executes, each draw logs its render targets, viewport and every graphics root binding
     // (descriptor tables resolved entry by entry). Runs on the first in-game frame and again on every F8 press.
     int                g_gatherIndirectPass = -1;
+    int                g_waterPass = -1;  // 0.5.228
+    bool               g_keepProbesPass[64]{};  // 0.5.229: hooked passes that keep the game's reflection probes
+    std::atomic<std::uint64_t> g_waterProbeViews{ 0 };  // 0.5.229: probe views written while a water pass ran
     // 0.2.38 (G1): glass survey window. Armed for the next 3 frames; each glass pass logs its first 2 executions
     // in the window, with up to 6 draws each.
     std::atomic<std::uint64_t> g_glassSurveyUntil{ 0 };
@@ -979,9 +1129,37 @@ namespace
 
     ID3D12Device* GetEngineDevice();  // defined further down
 
+    // 0.5.233: descriptor tables a water pass binds (the water's reflection cubemap is table +7 like glass's), and the
+    // original view of every slot HideGlassProbe blackened. The water went black with RT on: the glass swap wrote the black
+    // cube into a table the Water pass shares, and the global probe blanking blackened the probe views copied into it.
+    std::mutex g_waterTableLock;
+    std::unordered_set<std::uint64_t> g_waterTables;
+    struct SwapOriginal { ComPtr<ID3D12Resource> res; DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN; bool array = false; UINT slices = 6; };
+    std::unordered_map<SIZE_T, SwapOriginal> g_swapOriginals;  // under g_blackCubeLock
+    std::atomic<std::uint64_t> g_waterRestores{ 0 };
+    std::uint64_t CurrentFrame();  // defined after g_frameCounter
+    // 0.5.235: the last frame the game's Water pass bound its tables (water on screen). The glass swap pauses while water is
+    // on screen: with it on the water flickered (0.5.234; Numpad 8 off stopped it), although the logged water slots (+10, +11)
+    // never held our black cube and no glass swap hit them.
+    std::atomic<std::uint64_t> g_lastWaterFrame{ 0 };
+    std::atomic<bool> g_glassPausedLogged{ false };
+    std::atomic<int> g_waterCubeLogged{ 0 };  // 0.5.234: diagnostics (water flicker)
+    std::atomic<int> g_glassSlotLogged{ 0 };
+    bool IsWaterTable(D3D12_GPU_DESCRIPTOR_HANDLE t)
+    {
+        std::lock_guard lock(g_waterTableLock);
+        return g_waterTables.count(t.ptr) != 0;
+    }
+
     void HideGlassProbe(D3D12_GPU_DESCRIPTOR_HANDLE table)
     {
         constexpr std::uint32_t kProbeEntry = 7;
+        if (IsWaterTable(table)) return;  // 0.5.233: shared with the water: keep its cubemap
+        if (g_lastWaterFrame.load(std::memory_order_relaxed) + 120 > CurrentFrame()) {  // 0.5.235: water on screen (2 s)
+            if (!g_glassPausedLogged.exchange(true))
+                REX::INFO("Starfield RT: [G2] glass cubemap swap paused while water is on screen (logged once)");
+            return;
+        }
         rt::BufferView v{};
         const bool found = rt::LookupGpuTableAny(table, kProbeEntry, v) && v.texture;
         const bool isArray = found && v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
@@ -1041,6 +1219,11 @@ namespace
         }
         D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
         if (!rt::GpuTableToCpu(table, kProbeEntry, cpu)) return;
+        if (g_glassSlotLogged.fetch_add(1) < 40)  // 0.5.234: diagnostics (water flicker)
+            REX::INFO("Starfield RT: [G2] glass swap: table {:#x} +7 = heap slot {} ({})", table.ptr, rt::HeapIndexOf(table) + kProbeEntry,
+                isArray ? "probe array" : "material cube");
+        if (g_swapOriginals.size() >= 4096) g_swapOriginals.clear();
+        g_swapOriginals[cpu.ptr] = SwapOriginal{ ComPtr<ID3D12Resource>(v.texture), v.format, isArray, slices };  // 0.5.233
         D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
         sd.Format = v.format;
         sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -1059,6 +1242,73 @@ namespace
                 rt::HeapIndexOf(table), isArray ? "probe array" : "material cube", n + 1);
         }
     }
+    // 0.5.233: a water pass binds `table`: protect its slots from the probe blanking and give back any cubemap we blackened.
+    void ProtectWaterTable(D3D12_GPU_DESCRIPTOR_HANDLE table, UINT rootIndex, bool compute, bool mainWater)
+    {
+        if (mainWater) g_lastWaterFrame.store(CurrentFrame(), std::memory_order_relaxed);  // 0.5.235
+        constexpr std::uint32_t kSpan = 32;
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu0{};
+        if (!rt::GpuTableToCpu(table, 0, cpu0)) return;
+        bool fresh = false;
+        {
+            std::lock_guard lock(g_waterTableLock);
+            if (g_waterTables.size() >= 8192) g_waterTables.clear();
+            fresh = g_waterTables.insert(table.ptr).second;
+        }
+        if (fresh) rt::ProtectFromCubemapBlanking(cpu0.ptr, kSpan);
+        auto* device = GetEngineDevice();
+        if (!device) return;
+        std::lock_guard lock(g_blackCubeLock);
+        for (std::uint32_t e = 0; e < kSpan; ++e) {
+            rt::BufferView v{};
+            if (!rt::LookupGpuTableAny(table, e, v) || !v.texture) continue;
+            const BlackCube* black = nullptr;
+            for (const auto& b : g_blackCubes) if (b.res.Get() == v.texture) { black = &b; break; }
+            // 0.5.234: every cube the water's tables hold (first 60): slot, whether it is our black one.
+            const bool cubeView = v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBE || v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            if (cubeView && g_waterCubeLogged.fetch_add(1) < 60) {
+                REX::INFO("Starfield RT: [water] {} root {} table {:#x} (heap {}) +{} = heap slot {}: {} {}x{} x{}, {}",
+                    compute ? "compute" : "graphics", rootIndex, table.ptr,
+                    rt::HeapIndexOf(table), e, rt::HeapIndexOf(table) + e,
+                    v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY ? "cube array" : "cube", v.texWidth, v.texHeight, v.texDepthOrArray,
+                    black ? "OUR BLACK CUBE" : "real");
+            }
+            if (!black) continue;
+            D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+            if (!rt::GpuTableToCpu(table, e, cpu)) continue;
+            ID3D12Resource* res = nullptr;
+            DXGI_FORMAT format = v.format;
+            bool array = black->array;
+            UINT slices = black->slices;
+            if (auto it = g_swapOriginals.find(cpu.ptr); it != g_swapOriginals.end() && it->second.res) {
+                res = it->second.res.Get();
+                format = it->second.format;
+                array = it->second.array;
+                slices = it->second.slices;
+            } else if (black->array && g_cubeBlankProbe) {
+                res = g_cubeBlankProbe;  // the probe array (blanked by the global blanking)
+            }
+            if (!res) continue;
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.Format = format;
+            sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            if (array) {
+                sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+                sd.TextureCubeArray.MipLevels = UINT(-1);
+                sd.TextureCubeArray.NumCubes = slices / 6;
+            } else {
+                sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                sd.TextureCube.MipLevels = UINT(-1);
+            }
+            device->CreateShaderResourceView(res, &sd, cpu);
+            const auto n = g_waterRestores.fetch_add(1);
+            if (n < 4 || n % 3600 == 0) {
+                REX::INFO("Starfield RT: [water] gave the water its cubemap back (table {:#x} +{}, {}; {} so far)", table.ptr, e,
+                    array ? "probe array" : "material cube", n + 1);
+            }
+        }
+    }
+
     // 0.5.129: cube survey. The game still draws a cubemap reflection on glossy sign panels with RT reflections on (same
     // image with RT on and off, coverage view all green), so some pass other than GatherIndirect applies probes. For a
     // few frames after a Numpad . probe, every descriptor table bound (graphics or compute) is scanned for cube / cube
@@ -1325,6 +1575,9 @@ namespace
     void Announce(std::string_view what, std::string_view state, bool always = false)  // 0.5.156: always = even with bOnScreenMessages=0
     {
         REX::INFO("Starfield RT: {} -> {}", what, state);
+        rt::soak::Event("KEY", std::format("{} -> {}", what, state));  // 0.5.205
+        rt::overlay::Notify(what == "Warning" ? "WARN" : "KEY", std::format("{}: {}", what, state));  // 0.5.206
+        rt::overlay::NoteState(what, state);
         if (!g_onScreenMessages && !always) return;
         const auto* tasks = SFSE::GetTaskInterface();
         if (!tasks) return;
@@ -1342,8 +1595,44 @@ namespace
         });
     }
 
+    // 0.5.237: one-time survey of everything the water passes bind (first 160 distinct entries), to find the game's wave
+    // normal / displacement textures for the RT water reflection: pass, root, entry, view kind, size, format.
+    std::mutex g_waterSurveyLock;
+    std::vector<std::tuple<int, bool, UINT, std::uint32_t, void*>> g_waterSurveySeen;
+    void WaterBindSurvey(D3D12_GPU_DESCRIPTOR_HANDLE h, UINT index, bool compute)
+    {
+        // 0.5.238: the Water pass itself only (0.5.237's 160 lines all went to WaterMV, the motion-vector pass), and only
+        // textures and constant buffers (the wave maps and the water constants); 300 lines.
+        if (t_curPass != g_waterPass) return;
+        for (std::uint32_t e = 0; e < 32; ++e) {
+            rt::BufferView v{};
+            if (!rt::LookupGpuTableAny(h, e, v)) continue;
+            void* res = v.texture ? static_cast<void*>(v.texture) : static_cast<void*>(v.resource);
+            if (!res && !v.cbv) continue;
+            const auto key = std::make_tuple(t_curPass, compute, index, e, res);
+            {
+                std::lock_guard lock(g_waterSurveyLock);
+                if (g_waterSurveySeen.size() >= 300) return;
+                bool seen = false;
+                for (const auto& k : g_waterSurveySeen) seen |= k == key;
+                if (seen) continue;
+                g_waterSurveySeen.push_back(key);
+            }
+            if (v.texture) {
+                REX::INFO("Starfield RT: [water-survey] {} {} root {} +{}: {} texture dim {} view {} {}x{} x{} mips {} format {} ({:p})",
+                    g_passes[t_curPass].name, compute ? "compute" : "graphics", index, e, v.uav ? "UAV" : "SRV", v.texDim, v.viewDim,
+                    v.texWidth, v.texHeight, v.texDepthOrArray, v.texMips, static_cast<int>(v.format), res);
+            } else if (v.cbv) {
+                REX::INFO("Starfield RT: [water-survey] {} {} root {} +{}: CBV {} B at {:#x}", g_passes[t_curPass].name,
+                    compute ? "compute" : "graphics", index, e, v.sizeBytes, v.gpuva);
+            }
+        }
+    }
+
     void STDMETHODCALLTYPE H_SetGraphicsRootDescriptorTable(L* l, UINT index, D3D12_GPU_DESCRIPTOR_HANDLE h)
     {
+        if (!t_injecting && h.ptr && t_curPass >= 0 && t_curPass < 64 && g_keepProbesPass[t_curPass] && t_curPass != g_gatherIndirectPass)
+            { ProtectWaterTable(h, index, false, t_curPass == g_waterPass); WaterBindSurvey(h, index, false); }  // 0.5.233
         if (!t_injecting && index < 16) StateFor(l).graphicsTables[index] = h;
         if (!t_injecting && index == 1) NoteTable1(h.ptr);  // 0.2.54
         if (!t_injecting) CubeSurvey(false, index, h);  // 0.5.129
@@ -1461,6 +1750,8 @@ namespace
 
     void STDMETHODCALLTYPE H_SetComputeRootDescriptorTable(L* l, UINT index, D3D12_GPU_DESCRIPTOR_HANDLE h)
     {
+        if (!t_injecting && h.ptr && t_curPass >= 0 && t_curPass < 64 && g_keepProbesPass[t_curPass] && t_curPass != g_gatherIndirectPass)
+            { ProtectWaterTable(h, index, true, t_curPass == g_waterPass); WaterBindSurvey(h, index, true); }  // 0.5.233
         if (!t_injecting && index < kTrackedRootParams) StateFor(l).computeTables[index] = h;
         if (!t_injecting && index == 1) NoteTable1(h.ptr);
         if (!t_injecting && index == 4) NoteLightTable(l, h);  // 0.2.58
@@ -1864,6 +2155,11 @@ namespace
     {
         float c[3];
         if (!ReadCameraRow(va, c)) return;
+        if (rt::soak::Enabled()) {  // 0.5.205: + the view direction (row 16) for the soak monitor
+            float f[3], r[3], u[3];  // 0.5.208: + rows 13 and 14 (screen x and y), to line frames up for camera turns
+            if (ReadCameraRow(va + 16 * 16, f) && ReadCameraRow(va + 13 * 16, r) && ReadCameraRow(va + 14 * 16, u))
+                rt::soak::NoteCamera(frame, c, r, u, f);
+        }
         std::lock_guard lock(g_camLock);
         std::memcpy(g_viewCam, c, sizeof(c));
         g_viewCamFrame = frame;
@@ -2206,15 +2502,22 @@ namespace
             bool noBlank;
             // 0.5.131: GatherIndirect keeps the game's probes (its ambient light uses them; we replace its reflection
             // output anyway). Riding the Jemison tram, everything went very dark with the probes blanked there.
-            explicit PassScope(int i) : prev(t_curPass), noBlank(i == g_gatherIndirectPass)
+            // 0.5.228: and the Water pass (its surface reflections come from the probes).
+            // 0.5.229: + every water pass (g_keepProbesPass); the probe views written meanwhile are counted for the log.
+            std::uint64_t kept0 = 0;
+            bool water = false;
+            explicit PassScope(int i) : prev(t_curPass), noBlank(i == g_gatherIndirectPass || (i >= 0 && i < 64 && g_keepProbesPass[i]))
             {
                 t_curPass = i;
+                water = noBlank && i != g_gatherIndirectPass;
+                if (water) kept0 = rt::CubemapKeptCount();
                 if (noBlank) rt::SuppressCubemapBlankingOnThisThread(true);
             }
             ~PassScope()
             {
                 t_curPass = prev;
                 if (noBlank) rt::SuppressCubemapBlankingOnThisThread(false);
+                if (water) g_waterProbeViews += rt::CubemapKeptCount() - kept0;
             }
         } passScope(static_cast<int>(I));
         if (static_cast<int>(I) == g_oitCompositePass && g_listHooksReady) {
@@ -2297,7 +2600,10 @@ namespace
                 } else {
                     t_injecting = true;
                     rt::PassTimerBegin(2, GetEngineDevice(), list);  // 0.5.87
-                    outcome = rt::RecordGlassReflections(GetEngineDevice(), list, target, base + 0, base + 2, rt::GetTlasAddress(), perSceneNow);
+                    {
+                        rt::soak::CpuScope cpuGlass(rt::soak::kCpuGlass);  // 0.5.208
+                        outcome = rt::RecordGlassReflections(GetEngineDevice(), list, target, base + 0, base + 2, rt::GetTlasAddress(), perSceneNow);
+                    }
                     rt::PassTimerEnd(2, list, std::string_view(outcome) == "applied");
                     if (std::string_view(outcome) == "applied") {
                         RestoreComputeState(list, t_state);
@@ -2305,7 +2611,8 @@ namespace
                     }
                     // 0.3.3: keep this frame's final lit image (glass included) for next frame's GI.
                     rt::PassTimerBegin(3, GetEngineDevice(), list);
-                    const char* cap = rt::RecordGiCapture(GetEngineDevice(), list, target, base + 0, base + 2, perSceneNow);
+                    rt::soak::CpuScope cpuCap(rt::soak::kCpuGlass);  // 0.5.208
+                    const char* cap = rt::RecordGiCapture(GetEngineDevice(), list, target, base + 0, base + 2, perSceneNow, g_frameCounter.load());
                     rt::PassTimerEnd(3, list, std::string_view(cap) == "applied");
                     if (std::string_view(cap) == "applied") {
                         RestoreComputeState(list, t_state);
@@ -2438,7 +2745,10 @@ namespace
                             REX::INFO("Starfield RT: [flicker] frame {}: ran on the TLAS from frame {} (same command list) instead of skipping", now, tf);
                         }
                         if (rt::ReflectionDebugMode() != 0) {
-                            outcome = rt::RecordReflectionDebug(GetEngineDevice(), list, in);
+                            {
+                                rt::soak::CpuScope cpuRefl(rt::soak::kCpuRefl);  // 0.5.208
+                                outcome = rt::RecordReflectionDebug(GetEngineDevice(), list, in);
+                            }
                             if (std::string_view(outcome) == "applied") {
                                 RestoreComputeState(list, t_state);
                                 rt::MarkRecorded(list, rt::kMarkReflections, g_frameCounter.load());  // 0.5.203
@@ -2450,7 +2760,11 @@ namespace
                         ID3D12Resource* rt0 = nullptr;
                         rt::LookupRtv(t_state.rtvs[0].ptr, rt0, fmt);
                         rt::PassTimerBegin(0, GetEngineDevice(), list);  // 0.5.87
-                        const char* gi = rt::RecordGi(GetEngineDevice(), list, in, rt0);
+                        const char* gi = nullptr;
+                        {
+                            rt::soak::CpuScope cpuGi(rt::soak::kCpuGi);  // 0.5.208
+                            gi = rt::RecordGi(GetEngineDevice(), list, in, rt0);
+                        }
                         rt::PassTimerEnd(0, list, std::string_view(gi).starts_with("applied"));
                         if (std::string_view(gi).starts_with("applied")) {
                             RestoreComputeState(list, t_state);
@@ -2458,7 +2772,11 @@ namespace
                         }
                         // 0.4.0: RT direct light from the game's lamps into RT0 (diffuse) and RT1 (specular).
                         rt::PassTimerBegin(1, GetEngineDevice(), list);
-                        const char* lamps = rt::RecordDirectLights(GetEngineDevice(), list, in, rt0, in.target);
+                        const char* lamps = nullptr;
+                        {
+                            rt::soak::CpuScope cpuLamps(rt::soak::kCpuLamps);  // 0.5.208
+                            lamps = rt::RecordDirectLights(GetEngineDevice(), list, in, rt0, in.target);
+                        }
                         rt::PassTimerEnd(1, list, std::string_view(lamps).starts_with("applied"));
                         if (std::string_view(lamps).starts_with("applied")) rt::MarkRecorded(list, rt::kMarkLamps, g_frameCounter.load());  // 0.5.203
                         // 0.5.0: guide images for DLSS Ray Reconstruction; 0.5.4: only while the game is actually running DLSS
@@ -2575,6 +2893,7 @@ namespace
                 const bool wanted = g_listHooksReady && rt::GetTlasAddress() != 0 && !rt::SceneSettling() &&
                                     (rt::ReflectionDebugMode() != 0 || rt::GiMode() != 0 || rt::DirectLightsMode() != 0);
                 if (wanted && g_rtRanFrame.load() != f) {
+                    rt::soak::Count(rt::soak::kDarkFrame);  // 0.5.205
                     const std::uint32_t n = g_rtMissedFrames.fetch_add(1) + 1;
                     if (n <= 40) {
                         REX::WARN("Starfield RT: [flicker] frame {} ended without RT GI/lamps/reflections (GatherIndirect {}, last RT pass frame {}, TLAS frame {}, thread {})",
@@ -2592,7 +2911,21 @@ namespace
             // 0.5.133: and only while RT is fully running: during a load (the tram ride is one, 13-25 s) RT reflections and
             // GI are paused, and with the probes blanked too, interiors had no reflection and lost light ("tram went dark").
             rt::EnableCubemapBlanking(g_hideGameCubemaps && rt::GetTlasAddress() != 0 && rt::ReflectionDebugMode() == 5 && !rt::SceneSettling() && rt::RtFadeIn() >= 1.0f);
+            if (g_frameCounter.load() % 1800 == 900) {  // 0.5.229: which passes touch the game's reflection probes
+                REX::INFO("Starfield RT: [cubes] probe views so far: {} blanked, {} kept (GatherIndirect and water passes), {} of them while a water pass ran",
+                    rt::CubemapBlankCount(), rt::CubemapKeptCount(), g_waterProbeViews.load());
+            }
             rt::timer::FrameTick(g_frameCounter.load(), rt::CurrentSunMode(), rt::SoftShadowsOn(), rt::AlphaTestOn());
+            {
+                static std::once_flag s_overlayOnce;  // 0.5.206: the overlay window, once the game renders
+                std::call_once(s_overlayOnce, [] { rt::overlay::Start(g_overlaySettings, OverlayLive, OverlayKeys); });
+            }
+            if (rt::soak::Enabled() && rt::soak::GetSettings().gameState && g_frameCounter.load() % 60 == 0) PollGameState();  // 0.5.208; 0.5.209: + switch
+            if (rt::soak::Enabled()) {  // 0.5.205
+                static std::uint64_t s_vramUsed = 0, s_vramBudget = 0;
+                if (g_frameCounter.load() % 30 == 0) rt::VramInfo(GetEngineDevice(), s_vramUsed, s_vramBudget);
+                rt::soak::FrameTick(g_frameCounter.load(), s_vramUsed, s_vramBudget);
+            }
             if (g_frameCounter.load() % 600 == 300) {
                 rt::LogVram(GetEngineDevice(), "every 600 frames");  // 0.2.33
                 REX::INFO("Starfield RT: buffers held through descriptor slots: {}", rt::HeldBufferCount());  // 0.5.14
@@ -2683,7 +3016,9 @@ namespace
             const bool probeDown = g_probeKey && (GetAsyncKeyState(g_probeKey) & 0x8000) != 0;
             if (probeDown && !probeWasDown && (GetAsyncKeyState(VK_MENU) & 0x8000)) {  // 0.5.185: Alt+Numpad . = mark
                 rt::MarkCharacterEvents();
-                Announce("Mark", "the last 8 seconds of character shadow events are in the log");
+                rt::soak::UserMark();  // 0.5.205: + the soak log's last 10 s, a centre probe and a heartbeat
+                Announce("Mark", rt::soak::Enabled() ? "the last 10 seconds are in the soak log (character shadow events too)"
+                                                     : "the last 8 seconds of character shadow events are in the log");
             } else if (probeDown && !probeWasDown && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {  // 0.5.28: Ctrl+Numpad . = baseline
                 g_baselineOff = true;
                 ApplyBaselineOff("Ctrl+Numpad .");
@@ -2925,7 +3260,11 @@ namespace
                 g_buildState = 1;  // 0.5.9
                 g_buildList = t_state.list;
                 g_buildFrame = frame;
-                const bool recorded = rt::BlasFrameUpdate(GetEngineDevice(), t_state.list, sceneTable, sceneVa, frame);
+                bool recorded = false;
+                {
+                    rt::soak::CpuScope cpuScene(rt::soak::kCpuScene);  // 0.5.208: the whole scene update (skin and TLAS are parts of it)
+                    recorded = rt::BlasFrameUpdate(GetEngineDevice(), t_state.list, sceneTable, sceneVa, frame);
+                }
                 if (recorded) rt::MarkRecorded(t_state.list, rt::kMarkScene, frame);  // 0.5.203
                 g_buildState = recorded ? 2 : 3;
                 if (!recorded && rt::GetTlasAddress() && g_buildEmptyLogs.fetch_add(1) < 20) {
@@ -2977,7 +3316,10 @@ namespace
                         in.vegMaterialCount = static_cast<std::uint32_t>(rec.sizeBytes / 368);
                     }
                     in.frame = frame;
-                    sun = rt::RecordSunShadows(GetEngineDevice(), t_state.list, in);
+                    {
+                        rt::soak::CpuScope cpuSun(rt::soak::kCpuSun);  // 0.5.208
+                        sun = rt::RecordSunShadows(GetEngineDevice(), t_state.list, in);
+                    }
                     if (std::string_view(sun) == "applied") rt::MarkRecorded(t_state.list, rt::kMarkSun, frame);  // 0.5.203
                 }
                 if (recorded) {
@@ -3055,6 +3397,11 @@ namespace
                     g_contactPass = static_cast<int>(i);
                 } else if (std::string_view(p.name) == "GatherIndirect") {
                     g_gatherIndirectPass = static_cast<int>(i);
+                } else if (std::string_view(p.name) == "Water") {
+                    g_waterPass = static_cast<int>(i);  // 0.5.228
+                }
+                if (std::string_view(p.name).starts_with("Water") && i < 64) {
+                    g_keepProbesPass[i] = true;  // 0.5.229
                 } else if (std::string_view(p.name) == "MomentBasedOITRenderTransparency") {
                     g_oitTransparencyPass = static_cast<int>(i);
                 } else if (std::string_view(p.name) == "CompositeMomentBasedOIT") {
@@ -3068,6 +3415,155 @@ namespace
 
 namespace
 {
+    // ---------------- 0.5.206: overlay pages (called on the overlay thread a few times a second) ----------------
+    std::string VkName(int vk)
+    {
+        if (!vk) return "(no key)";
+        if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return std::format("Numpad {}", vk - VK_NUMPAD0);
+        if (vk >= VK_F1 && vk <= VK_F24) return std::format("F{}", vk - VK_F1 + 1);
+        switch (vk) {
+        case VK_DECIMAL: return "Numpad .";
+        case VK_DIVIDE: return "Numpad /";
+        case VK_MULTIPLY: return "Numpad *";
+        case VK_ADD: return "Numpad +";
+        case VK_SUBTRACT: return "Numpad -";
+        default: return std::format("key {:#x}", vk);
+        }
+    }
+
+    std::string Last(std::string_view what, std::string_view fallback)
+    {
+        std::string s = rt::overlay::LastState(what);
+        return s.empty() ? std::string(fallback) : s;
+    }
+
+    const char* QualityName(int q)
+    {
+        static const char* const k[] = { "off", "Low", "Medium", "High", "Ultra" };
+        return q >= 0 && q <= 4 ? k[q] : q == -1 ? "custom (ini)" : "not set yet";
+    }
+
+    std::vector<std::pair<std::string, std::string>> OverlayLive()
+    {
+        std::vector<std::pair<std::string, std::string>> r;
+        using SC = std::chrono::steady_clock;
+        static SC::time_point lastT = SC::now();
+        static std::uint64_t lastFrame = g_frameCounter.load();
+        static double fps = 0.0;
+        const auto now = SC::now();
+        const double dt = std::chrono::duration<double>(now - lastT).count();
+        if (dt >= 0.5) {
+            fps = (g_frameCounter.load() - lastFrame) / dt;
+            lastFrame = g_frameCounter.load();
+            lastT = now;
+        }
+        const bool off = g_masterOff.load() || g_baselineOff.load();
+        const std::string state = off ? "OFF (F8 turns it on)"
+            : (rt::SceneLoading() || rt::SceneSettling()) ? "ON, scene loading (RT paused)"
+            : rt::RtFadeIn() < 1.0f ? "ON, fading in" : rt::GetTlasAddress() ? "ON" : "ON, no RT scene yet";
+        r.push_back({ "Starfield RT", std::format("{}   RT {}", rt::soak::PluginVersion(), state) });
+        r.push_back({ "Quality", std::format("reflections {}, shadows {}", QualityName(g_appliedRefl), QualityName(g_appliedShadow)) });
+        const int fg = rt::FrameGenMode();
+        r.push_back({ "FPS", fps > 0.0 ? std::format("{:.0f} rendered ({:.1f} ms per frame){}", fps, 1000.0 / fps,
+                                                     fg == 1 ? ", Frame Generation on: about twice that shown" : "")
+                                       : std::string("measuring...") });
+        std::uint64_t used = 0, budget = 0;
+        if (rt::VramInfo(GetEngineDevice(), used, budget) && budget)
+            r.push_back({ "VRAM", std::format("{:.0f} of {:.0f} MB ({:.0f}%)", used / 1048576.0, budget / 1048576.0, 100.0 * used / budget) });
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc)))
+            r.push_back({ "RAM", std::format("{:.2f} GB in use by the game ({:.2f} GB committed)", pmc.WorkingSetSize / 1073741824.0, pmc.PrivateUsage / 1073741824.0) });
+        {
+            static const char* const kNames[] = { "BLAS", "TLAS", "sun", "soft", "reflections", "GI", "lamps", "glass", "capture", "RR guides" };
+            double total = 0;
+            std::string parts;
+            for (std::uint32_t c = 0; c < rt::soak::kGpuChannels; ++c) {
+                const double ms = rt::soak::GpuMsRecent(static_cast<rt::soak::GpuChannel>(c));
+                if (ms <= 0.005) continue;
+                total += ms;
+                parts += std::format("{}{} {:.2f}", parts.empty() ? "" : ", ", kNames[c], ms);
+            }
+            r.push_back({ "RT GPU time", total > 0 ? std::format("{:.2f} ms: {}", total, parts) : std::string("no RT passes timed yet ([Debug] bProfiler=1)") });
+        }
+        r.push_back({ "DLSS", std::format("{}; Ray Reconstruction {}; Frame Generation {}", rt::DlssRunning() ? "running" : "not running",
+            rt::RayReconstructionRunning() ? "running" : rt::RrPaused() ? "paused" : "not running",
+            fg == 1 ? "on" : fg == 2 ? "auto" : fg == 0 ? "off" : "unknown (never switched on)") });
+        r.push_back({ "Effects", std::format("reflections {} | GI {} | lamps {} | sun {} | thin glass {}", rt::ReflectionDebugName(rt::ReflectionDebugMode()),
+            rt::GiModeName(rt::GiMode()), rt::DirectLightsMode() ? "RT" : "game", rt::CurrentSunMode() ? "RT" : "game",
+            rt::ThinGlassMode() == 0 ? "off" : rt::ThinGlassMode() == 1 ? "on" : "debug") });
+        const auto s = rt::soak::GetSummary();
+        if (s.on) {
+            r.push_back({ "Scene", std::format("{} objects ({} within 50 m), {} BLAS ({:.0f} MB, {} queued)", s.scene.instances, s.scene.near50,
+                s.scene.blasLive, s.scene.blasBytes / 1048576.0, s.scene.blasQueued) });
+            r.push_back({ "Characters", std::format("{} of {} shadow slots used, {} nearby{}", s.charActive, s.charSlots, s.charCands,
+                s.charOver ? std::format(", {} without a shadow", s.charOver) : std::string()) });
+            if (!s.place.empty()) r.push_back({ "Place", s.place });  // 0.5.208
+            r.push_back({ "Soak monitor", std::format("recording: {} shadow pops, {} flickers, {} shimmer; {} reflection/GI/lamp jumps; {} character copy problems; "
+                                                      "{} hitches; {} auto probes; {} pictures ({})", s.pops, s.flickers, s.shimmers, s.lightEvents, s.charAnomalies,
+                s.hitches, s.probes, s.pictures, s.file) });
+        } else {
+            r.push_back({ "Soak monitor", "off ([Soak] bSoakMonitor=1 turns on pop/flicker detection and scene numbers)" });
+        }
+        return r;
+    }
+
+    std::vector<rt::overlay::Row> OverlayKeys()
+    {
+        using Row = rt::overlay::Row;
+        std::vector<Row> r;
+        auto head = [&](const char* t) { r.push_back({ "", t, "", true }); };
+        auto row = [&](std::string k, std::string what, std::string st) { r.push_back({ std::move(k), std::move(what), std::move(st), false }); };
+        auto on = [](bool b) { return std::string(b ? "on" : "off"); };
+        const std::string n0 = VkName(g_reflectDebugKey), n1 = VkName(g_giKey), n2 = VkName(g_rtLampKey), n3 = VkName(g_sunToggleKey),
+                          n4 = VkName(g_thinGlassKey), n5 = VkName(g_localLightKey), n6 = VkName(g_thickGlassKey), n7 = VkName(g_glassSeparateKey),
+                          n8 = VkName(g_glassReflKey), n9 = VkName(g_sharpGlassKey), nd = VkName(g_probeKey), ns = VkName(g_softToggleKey),
+                          na = VkName(g_alphaToggleKey), np = VkName(g_reflBrighterKey), nm = VkName(g_reflDarkerKey), nf = VkName(g_masterKey),
+                          no = VkName(g_overlaySettings.key);
+        head("Everything");
+        row(nf, "All RT effects on / off", (g_masterOff.load() || g_baselineOff.load()) ? "OFF (game look)" : "ON");
+        row(no, "This overlay: show / hide (Ctrl = next page)", "shown");
+        row(nd, "Probe: log what is under the crosshair", "press to capture");
+        row("Ctrl+" + nd, "Baseline: every effect off, then turn them on one by one", g_baselineOff.load() ? "baseline on" : "-");
+        row("Alt+" + nd, "Mark: the last 10 s into the soak log", rt::soak::Enabled() ? "soak monitor recording" : "character events only (soak off)");
+        head("Reflections");
+        row(n0, "RT reflections: off / RT / debug views", rt::ReflectionDebugName(rt::ReflectionDebugMode()));
+        row("Ctrl+" + n0, "DLSS Ray Reconstruction on / off", rt::RrPaused() ? "off (plain DLSS)" : (rt::RayReconstructionRunning() ? "on (running)" : "on (not running now)"));
+        row("Alt+" + n0, "Reflection source view (debug colours)", Last("Reflection source view", "off"));
+        row(n5, "Game lamps in reflections and GI: 100 / 50 / 25 % / off", [] { const float s = rt::LocalLightScaleNow(); return s > 0.0f ? std::format("{:.0f}%", s * 100.0f) : std::string("off"); }());
+        row("Ctrl+" + n5, "Off-screen reflection hits never darker than the game's probe", Last("Off-screen reflection hits", "default (ini)"));
+        row("Alt+" + n5, "Off-screen reflection colour matched to the screen", Last("Off-screen reflection colour", "default (ini)"));
+        row(n7, "See-through surfaces in reflections", Last("See-through surfaces in reflections", "skipped (default)"));
+        row("Alt+" + n7, "Smoke in reflections", Last("Smoke in reflections", "default (ini)"));
+        row(np, "Reflections brighter", Last("Reflection brightness", "default (ini)"));
+        row(nm, "Reflections darker", Last("Reflection brightness", "default (ini)"));
+        row("Ctrl+" + np + " / -", "Reflections glossier / softer", Last("Reflection gloss", "default (ini)"));
+        row("Ctrl+" + na + " / " + ns, "Reflections stronger / weaker", Last("Reflection strength", "default (ini)"));
+        head("Global illumination and lamps");
+        row(n1, "GI: on / debug / off", rt::GiModeName(rt::GiMode()));
+        row("Ctrl+" + n1, "Ray Reconstruction input: raw or filtered", Last("Ray Reconstruction input", "default (ini)"));
+        row("Alt+" + n1, "Stable scene detail (no shadow pops from detail swaps)", on(rt::RigidLod1()));
+        row(n2, "Lamps: ray traced / the game's own", rt::DirectLightsMode() ? "ray traced" : "game's own");
+        row("Ctrl+" + n2, "Ray Reconstruction smoke/glass guide", Last("Ray Reconstruction smoke/glass guide", "default (ini)"));
+        head("Sun shadows");
+        row(n3, "RT sun shadows on / off", [] { static const char* const k[] = { "off (game shadows)", "on (combined)", "on", "A/B split", "debug: hit distance", "debug: alignment" };
+            const int m = rt::CurrentSunMode(); return std::string(m >= 0 && m <= 5 ? k[m] : "?"); }());
+        row("Ctrl+" + n3, "Sun debug views: hit distance / alignment", "see above");
+        row("Alt+" + n3, "Where sun rays start", rt::DepthOriginOn() ? "the drawn surface (depth)" : "the RT copy of the surface");
+        row(ns, "Soft RT shadows", on(rt::SoftShadowsOn()));
+        row(na, "Leaf and fence cutouts in RT", on(rt::AlphaTestOn()));
+        head("Glass");
+        row(n4, "RT reflections on thin glass: on / debug / off", rt::ThinGlassMode() == 0 ? "off" : rt::ThinGlassMode() == 1 ? "on" : "debug");
+        row("Ctrl+" + n4, "Thin glass: untagged-window search", Last("Thin glass: untagged-window search", "default (ini)"));
+        row("Alt+" + n4, "Thin glass: smoke filter", Last("Thin glass: smoke filter", "default (ini)"));
+        row("Ctrl+Alt+" + n4, "Thin glass: colours from last frame's image", Last("Thin glass: colours from last frame's image", "default (ini)"));
+        row("Alt+" + np + " / -", "Thin glass brighter / dimmer", Last("Thin-glass reflections", "default (ini)"));
+        row(n6, "The game's thick-glass extra layer", g_skipThickGlassLayer.load() ? "hidden" : "shown (game)");
+        row(n8, "The game's cubemap reflections on glass", g_hideGlassProbe.load() ? "hidden" : "shown");
+        row(n9, "View through glass", g_sharpGlass.load() ? "sharp" : "game blur");
+        return r;
+    }
+
     // 0.5.157: every game start overwrites "Starfield RT.log", so the previous run's log is moved to
     // Logs\Starfield RT Logs\Starfield RT <end time>.log first. The newest 30 are kept. Runs before the logger opens.
     void ArchivePreviousLog()
@@ -3093,7 +3589,8 @@ namespace
         if (ec) return;
         std::vector<std::filesystem::path> logs;
         for (const auto& e : std::filesystem::directory_iterator(archive, ec))
-            if (e.is_regular_file() && e.path().extension() == L".log") logs.push_back(e.path());
+            if (e.is_regular_file() && e.path().extension() == L".log" && e.path().filename().wstring().starts_with(L"Starfield RT "))
+                logs.push_back(e.path());  // 0.5.207: only the plugin's own logs (it deleted soak logs, which sort first)
         std::sort(logs.begin(), logs.end());  // the names sort by time
         for (std::size_t i = 0; i + 30 < logs.size(); ++i) std::filesystem::remove(logs[i], ec);
     }

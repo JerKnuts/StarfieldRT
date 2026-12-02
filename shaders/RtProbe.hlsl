@@ -77,7 +77,7 @@ void DumpInstance(uint instance, uint base, out uint mesh)  // base includes the
 
 void DumpMaterial(uint instance, uint base)
 {
-    const uint bucket = Lods.Load(instance * 80);
+    const uint bucket = Lods.Load(instance * 80);  // 0.5.218: entry 0 again, the material the cutout test uses
     const uint material = (bucket >> 13) & 0x7FFFu, type = bucket & 0x1Fu;
     if (type == 0 && material < MaterialCount)
     {
@@ -125,7 +125,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     RayDesc primary;
     primary.Origin = PerSceneRows[0].xyz;
     primary.Direction = posRel / dist;
-    primary.TMin = 0.0f;
+    primary.TMin = 0.4f;  // 0.5.207: past the player's own first-person body (the soak monitor's probes kept hitting it 1-3 cm out)
     primary.TMax = 100000.0f;
     RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> pq;
     pq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x03, primary);  // 0.5.60: solid + glass, as the sun shadow pass (0x04 effect volumes excluded)
@@ -142,6 +142,18 @@ void main(uint3 tid : SV_DispatchThreadID)
         DumpMaterial(pq.CommittedInstanceID(), o + 704);
     }
     Out.Store(o + 28, mesh);
+    // 0.5.226: 1516 = the camera ray's first hit is see-through glass (mask 0x02 only): a solid-only ray (mask 0x01) goes
+    // further. The soak sweep counted glass panes (the game draws them without depth) as objects IN FRONT of the visible
+    // surface (material 862, a 4 m window panel, 71 samples in the 0.5.224 soak run).
+    uint glassHit = 0u;
+    if (pHit)
+    {
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> gq;
+        gq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x01, primary);
+        gq.Proceed();
+        glassHit = (gq.CommittedStatus() != COMMITTED_TRIANGLE_HIT || gq.CommittedRayT() > pq.CommittedRayT() + 0.01f) ? 1u : 0u;
+    }
+    Out.Store(o + 1516, glassHit);
 
     const float3 toSun = SunDirectionWorld();
     RayDesc sun;

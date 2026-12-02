@@ -7,6 +7,7 @@
 
 #include "StreamlineHooks.h"
 #include "Blas.h"  // 0.5.105: SceneSettling
+#include "Soak.h"  // 0.5.205
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -433,19 +434,29 @@ namespace rt
                     if (now - s_heldLog.load() > 5000) {
                         s_heldLog = now;
                         REX::INFO("Starfield RT: [RR] held back ({}): DLSS Super Resolution", loadHold ? "scene loading" : "Frame Generation just switched");
+                        soak::Event("RR", std::format("held back ({}): DLSS Super Resolution", loadHold ? "scene loading" : "Frame Generation just switched"));
                     }
                 }
                 if (use) {
                     const sl::Result r = g_slEvaluateFeature(sl::kFeatureDLSS_RR, frame, inputs, numInputs, cmd);
                     if (r == sl::Result::eOk) {
-                        if (g_rrState.exchange(1) != 1) REX::INFO("Starfield RT: [RR] DLSS Ray Reconstruction is running in place of DLSS Super Resolution");
+                        if (g_rrState.exchange(1) != 1) {
+                            REX::INFO("Starfield RT: [RR] DLSS Ray Reconstruction is running in place of DLSS Super Resolution");
+                            soak::Event("RR", "DLSS Ray Reconstruction running");
+                        }
                         return r;
                     }
                     static std::atomic<int> failed{ 0 };
-                    if (failed.fetch_add(1) < 5) REX::WARN("Starfield RT: [RR] DLSS-RR evaluate failed ({}): DLSS-SR this frame", static_cast<int>(r));
+                    if (failed.fetch_add(1) < 5) {
+                        REX::WARN("Starfield RT: [RR] DLSS-RR evaluate failed ({}): DLSS-SR this frame", static_cast<int>(r));
+                        soak::Event("RR", std::format("DLSS-RR evaluate failed ({}): DLSS-SR this frame", static_cast<int>(r)));
+                    }
                 }
-                if (g_rrState.exchange(0) != 0) REX::INFO("Starfield RT: [RR] DLSS Super Resolution (RR not ready: options {}, tags {}, loaded {})",
-                    g_rrOptionsOk, g_rrTagged, g_rrLoaded);
+                if (g_rrState.exchange(0) != 0) {
+                    REX::INFO("Starfield RT: [RR] DLSS Super Resolution (RR not ready: options {}, tags {}, loaded {})",
+                        g_rrOptionsOk, g_rrTagged, g_rrLoaded);
+                    soak::Event("RR", std::format("DLSS Super Resolution (RR not ready: options {}, tags {}, loaded {})", g_rrOptionsOk, g_rrTagged, g_rrLoaded));
+                }
             }
             return g_slEvaluateFeature(feature, frame, inputs, numInputs, cmd);
         }

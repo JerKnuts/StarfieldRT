@@ -58,8 +58,11 @@ namespace rt
     // format and slice count), so no pass, hooked or not, applies the game's cubemap reflections. RT reflections replace
     // them. Off restores normal views from the next copy on (the game re-copies its descriptors every frame).
     void SetCubemapBlanking(ID3D12Resource* probeArray, ID3D12Resource* black, DXGI_FORMAT format, UINT slices);
+    // 0.5.233: descriptors in [cpuStart, cpuStart + count) are never blanked (tables the water passes bind).
+    void ProtectFromCubemapBlanking(SIZE_T cpuStart, UINT count);
     void EnableCubemapBlanking(bool on);
     std::uint64_t CubemapBlankCount();
+    std::uint64_t CubemapKeptCount();  // 0.5.229: probe views written while blanking was suppressed on the thread
     // 0.5.131: no blanking for copies made on this thread while on (GatherIndirect: its ambient light needs the probes).
     void SuppressCubemapBlankingOnThisThread(bool on);
     template <class L>
@@ -84,6 +87,7 @@ namespace rt
     // 0.2.33: logs local video memory use against the OS budget (and the peak so far). `when` labels the line.
     void LogVram(ID3D12Device* device, const char* when);
     float VramUsedFraction(ID3D12Device* device);  // 0.5.100: local VRAM used / budget (0 if unknown)
+    bool VramInfo(ID3D12Device* device, std::uint64_t& used, std::uint64_t& budget);  // 0.5.205: local VRAM used and budget (bytes)
 
     // Look up the buffer view at (shader-visible GPU table base + offset descriptors).
     bool LookupGpuTable(D3D12_GPU_DESCRIPTOR_HANDLE tableBase, std::uint32_t offset, BufferView& out);

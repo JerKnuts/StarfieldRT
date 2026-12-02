@@ -231,6 +231,9 @@ uint PixelShell(float3 posRel)
 // 0.5.80: selfInst = the object drawn at the pixel (0xFFFFFFFE = not looked up yet; found lazily with a camera ray, only
 // when a hit lands inside the self-gap). A hit inside the gap on that same object is passed too, whatever way it faces:
 // a poster 10 m away had its lamps blocked at 0.13 m by its own frame (Ryujin lobby probe), which isn't parallel to it.
+// 0.5.232: RAY_FLAG_CULL_NON_OPAQUE while the on-screen lamp pass traces (alpha-tested surfaces and characters are covered
+// by LampAlphaBlocked there, aimed at the lamp centre: hard shadows for grates and fences along the whole way).
+static uint g_lampRayFlags = RAY_FLAG_NONE;
 float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, float3 surfN, float3 posRel, inout uint selfInst,
                     out uint hitInst)
 {
@@ -257,7 +260,7 @@ float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, floa
         float3x4 o2w;
         if (nearest)
         {
-            nq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
+            nq.TraceRayInline(Scene, g_lampRayFlags, kSolidMask, sray);
             PROCEED_ALPHA(nq)
             hit = nq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
             t = nq.CommittedRayT();
@@ -269,7 +272,7 @@ float LampShadowHit(float3 origin, float3 dir, float range, float viewDist, floa
         }
         else
         {
-            sq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
+            sq.TraceRayInline(Scene, g_lampRayFlags, kSolidMask, sray);
             PROCEED_ALPHA(sq)
             hit = sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
             t = sq.CommittedRayT();
@@ -409,7 +412,7 @@ float3 HitAlbedo(uint instance, uint meshB, uint3 idx, float2 bary, float coneWi
                  out float3 emission)
 {
     emission = 0.0f;
-    const uint bucket = Lods.Load(instance * 80);
+    const uint bucket = Lods.Load(instance * 80);  // 0.5.218: entry 0 again (see LoadAlphaMaterial)
     const uint material = (bucket >> 13) & 0x7FFFu, type = bucket & 0x1Fu;
     float3 albedo = (type == 3) ? float3(0.25f, 0.32f, 0.18f) : float3(0.5f, 0.5f, 0.5f);  // no material: grey / foliage green
     if (type == 0 && material < MaterialCount)
@@ -522,10 +525,135 @@ float SafePow(float x, float y)
     return (x <= 0.0f) ? (y <= 0.0f ? 1.0f : 0.0f) : pow(x, y);
 }
 
+// 0.5.223: moved up from the RT lamp pass so reflection / GI hits use the same lamp maths.
+// Decodes light i (camera-space record) into: position (camera space), axis, falloff parameters. Returns false if the
+// record isn't a plausible light.
+struct DlLight
+{
+    float3 pos, axis, colour;
+    float  k, nearOff, pHi, pLo, r4x, r4y, coneEnd;
+    bool   noInvSq;
+    uint   channels;  // 0.4.4: row 0.y, light-channel mask (ANDed with the pixel's G-buffer type word bits 4..7)
+    bool   gameShadow;  // 0.5.38: row 0.x bit 20 = the game casts shadows from this lamp (has shadow data in cb0)
+};
+
+bool DlLoad(uint i, out DlLight l)
+{
+    const uint row = i * 8;
+    const uint4 r0 = asuint(LightRows[row]);
+    const float4 r1 = LightRows[row + 1], r2 = LightRows[row + 2], r3 = LightRows[row + 3], r4 = LightRows[row + 4];
+    const uint r5w = asuint(LightRows[row + 5].w);
+    l.pos = r2.xyz;
+    l.axis = r1.xyz;
+    l.nearOff = r1.w;
+    l.colour = r3.xyz;
+    l.k = asfloat(r0.z);
+    l.pHi = f16tof32(r5w >> 16);
+    l.pLo = f16tof32(r5w & 0xFFFFu);
+    l.r4x = r4.x;
+    l.r4y = r4.y;
+    l.coneEnd = LightRows[row + 6].w;
+    l.noInvSq = (r0.w & 1u) != 0;
+    l.channels = r0.y;
+    l.gameShadow = ((r0.x >> 20) & 1u) != 0;
+    return l.k >= 0.0f && l.k < 1.0e8f && all(l.colour >= 0.0f) && max(l.colour.r, max(l.colour.g, l.colour.b)) < 1.0e6f &&
+           all(isfinite(l.pos));
+}
+
+// Irradiance-scale attenuation and direction (camera space) of light `l` of `type` at camera-space point P, as the game
+// computes it. range = shadow-ray length.
+// 0.5.229: where the 0.5.42 "last 30%" skip ends: the 0.5.39 stop short of the fixture (near offset + 0.1, at least 0.3 m).
+// Between range and this, only alpha-tested surfaces (grates, fences, leaves) block (LampTailBlocked).
+static float g_dlTailEnd = 0.0f;
+float DlAtten(uint type, DlLight l, float3 P, out float3 L, out float range)
+{
+    g_dlTailEnd = 0.0f;
+    const float3 d = l.pos - P;
+    const float dist2 = dot(d, d);
+    float att;
+    if (type == 1)
+    {
+        const float along = dot(-d, l.axis);
+        const float a = saturate((along - l.nearOff) * 2.0f);
+        const float fall = saturate(1.0f - SafePow(max(l.k * along * along, 0.0f), l.pHi));
+        const float rad = length(cross(l.axis, -d));
+        const float t = saturate((rad - l.r4y) / (l.r4x - l.r4y));
+        const float radial = SafePow(max(t * t * (3.0f - 2.0f * t), 0.0f), l.pLo);
+        att = (l.noInvSq ? 1.0f : 1.0f / (along * along + 1.0f)) * (3.0f - 2.0f * a) * (a * fall) * (a * fall) * radial;
+        L = -l.axis;
+        range = 2000.0f;
+        g_dlTailEnd = range;  // 0.5.232
+    }
+    else
+    {
+        const float dist = sqrt(dist2);
+        L = d / max(dist, 1e-4f);
+        const float fall = saturate(1.0f - SafePow(max(l.k * dist2, 0.0f), l.pHi));
+        att = (l.noInvSq ? 1.0f : 1.0f / (dist2 + 1.0f)) * fall * fall;
+        if (type == 2)
+        {
+            const float along = dot(-d, l.axis);
+            const float a = saturate((along - l.nearOff) * 2.0f);
+            const float cosA = saturate(dot(-L, l.axis));
+            const float cone = saturate(SafePow(saturate((cosA - l.r4y) / max(l.coneEnd - l.r4y, 1e-4f)), l.pLo));
+            att *= (3.0f - 2.0f * a) * a * a * cone;
+        }
+        // 0.5.39: stop the shadow ray short of the lamp by its near offset (the game's shadows start there too), and by at
+        // least 30 cm. Lamps sit inside their fixtures (strip lights above Jemison's posters): stopping 10 cm short, the
+        // ray hit the lamp's own housing and the posters it lights went dark.
+        // 0.5.42: and nothing in the last 30% of the way to the lamp. The 0.5.41 probe at a Jemison poster: its main lamp
+        // (game-shadowed) was blocked by trim 1.8 m from the lamp, 25% of the way, while the game lit the poster. Shadow maps
+        // lose such near-light occluders (near plane, bias, resolution); occluders nearer the surface still shadow.
+        range = dist - max(max(0.3f, l.nearOff + 0.1f), 0.3f * dist);
+        g_dlTailEnd = dist - max(0.3f, l.nearOff + 0.1f);  // 0.5.229
+    }
+    return att;
+}
+
+// 0.5.229: the stretch of a lamp shadow ray the 0.5.42 rule skips (the last 30% to the lamp), traced for alpha-tested
+// surfaces only (RAY_FLAG_CULL_OPAQUE). A grate ceiling just under its lamps (Va'ruun'kai interior probes, 21:19): the game
+// throws the grid's shadow across the walls, but the grate was in the skipped stretch, so RT lamps lit the walls evenly.
+// Solid trim near a fixture (the reason for the rule: shadow maps lose it) still doesn't block.
+bool LampTailBlocked(float3 origin, float3 dir, float from, float to)
+{
+    if (!(to > from + 0.05f))
+        return false;
+    RayDesc tr;
+    tr.Origin = origin;
+    tr.Direction = dir;
+    tr.TMin = max(from, 0.0f);
+    tr.TMax = to;
+    // 0.5.232: the first solid alpha sample ends the search, and at most 16 candidates are tested (then: blocked). Was a
+    // nearest-hit search: in a room of stacked grates every layer was alpha tested, up to 8 lamps per pixel; two GPU hangs
+    // (TDR, one locking up the whole PC) in that room.
+    RayQuery<RAY_FLAG_CULL_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> aq;
+    aq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, tr);
+    uint cands = 0;
+    while (aq.Proceed())
+    {
+        if (aq.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+            continue;
+        const uint hg = aq.CandidateInstanceContributionToHitGroupIndex();
+        if (hg == 1u || (hg == 2u && aq.CandidateTriangleRayT() <= kCharSelfGap))
+            continue;  // the first-person player casts no shadow (0.5.49); characters skip their own copy (0.5.12)
+        if (++cands > 16 || AlphaPasses(aq.CandidateInstanceID(), aq.CandidatePrimitiveIndex(), aq.CandidateTriangleBarycentrics()))
+        {
+            aq.CommitNonOpaqueTriangleHit();
+            aq.Abort();
+        }
+    }
+    return aq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 // 0.2.58: light from the game's local lights (point, spot, box-bounded directional) at world point `pw` with normal `nw`,
 // following the falloff of the game's tiled lighting (PSO 11809). The first few that contribute get a shadow ray.
 float3 LocalLights(float3 pw, float3 nw)
 {
+    // 0.5.223: the same lamp maths as the on-screen RT lamp pass (DlShade): DlLoad / DlAtten, and the diffuse 1/pi of the
+    // game's Lambert term. Before, hit lamps had no 1/pi (3.14x brighter than the same surface on screen), and the shadow
+    // rays went to the first lamps found above a threshold, not the strongest ones the game shadows: Neon, a floor under
+    // three game-shadowed spot lamps was lit to HDR 6 by "game lamps" in reflections while the screen showed ~0.5-1.6.
+    // The shadow ray stops short of the lamp as on screen (DlAtten's range: past the fixture, and the last 30% of the way).
     if (!(Flags & 16u))
         return 0.0f;
     const float3 f = normalize(PerSceneRows[16].xyz);
@@ -534,97 +662,93 @@ float3 LocalLights(float3 pw, float3 nw)
     const float3 rel = pw - PerSceneRows[0].xyz;
     const float3 P = float3(dot(rel, rr), dot(rel, uu), dot(rel, f));
     const float3 N = float3(dot(nw, rr), dot(nw, uu), dot(nw, f));
+    const float3 lw = float3(0.2126f, 0.7152f, 0.0722f);
+    const uint shadowMax = min((LocalShadowMax >> 9) & 0xFu, 4u);  // 0.4.5: hit-shading shadow rays (bits 9..12)
+    float3 topC[4], topL[4];
+    float  topW[4], topR[4];
+    [unroll] for (uint z = 0; z < 4; ++z) { topC[z] = 0.0f; topL[z] = 0.0f; topW[z] = 0.0f; topR[z] = 0.0f; }
     float3 sum = 0.0f;
-    uint shadowsLeft = (LocalShadowMax >> 9) & 0xFu;  // 0.4.5: hit-shading shadow rays (bits 9..12; default 0 = none)
     uint budget = 512;
     [loop] for (uint type = 0; type < 3; ++type)
     {
         const uint b = min(LightCounts.Load(type * 8), 512u), e = min(LightCounts.Load(type * 8 + 4), 512u);
         [loop] for (uint i = b; i < e && budget > 0; ++i, --budget)
         {
-            const uint row = i * 8;
-            const uint4 r0 = asuint(LightRows[row]);
-            const float4 r1 = LightRows[row + 1], r2 = LightRows[row + 2], r3 = LightRows[row + 3];
-            const float4 r4 = LightRows[row + 4];
-            const uint r5w = asuint(LightRows[row + 5].w);
-            const float k = asfloat(r0.z);
-            const float3 colour = r3.xyz;
-            if (!(k >= 0.0f && k < 1.0e8f) || !all(colour >= 0.0f) || max(colour.r, max(colour.g, colour.b)) > 1.0e6f)
+            // 0.5.224: cheap reject first (2 of the record's 8 rows): a point or spot lamp is out of reach once k d^2 >= 1
+            // (its falloff is 0 there), and it gives nothing to a surface facing away from it. Every reflection, glass and
+            // GI hit walked the whole lamp list (up to 512) loading every record in full: most of GI's cost indoors.
+            if (type != 1u)
+            {
+                const float kk = asfloat(asuint(LightRows[i * 8].z));
+                const float3 dd = LightRows[i * 8 + 2].xyz - P;
+                if ((kk > 0.0f && kk * dot(dd, dd) >= 1.0f) || dot(N, dd) <= 0.0f)
+                    continue;
+            }
+            DlLight l;
+            if (!DlLoad(i, l))
                 continue;  // not a light record (stale or wrong buffer): skip
-            const float pHi = f16tof32(r5w >> 16), pLo = f16tof32(r5w & 0xFFFFu);
-            const float3 d = r2.xyz - P;  // surface -> light
-            const float dist2 = dot(d, d);
-            const bool noInvSq = (r0.w & 1u) != 0;
-            float att;
             float3 L;
             float range;
-            if (type == 1)
-            {
-                const float along = dot(-d, r1.xyz);
-                const float a = saturate((along - r1.w) * 2.0f);
-                const float fall = saturate(1.0f - SafePow(max(k * along * along, 0.0f), pHi));
-                const float rad = length(cross(r1.xyz, -d));
-                const float t = saturate((rad - r4.y) / (r4.x - r4.y));
-                const float radial = SafePow(max(t * t * (3.0f - 2.0f * t), 0.0f), pLo);
-                att = (noInvSq ? 1.0f : 1.0f / (along * along + 1.0f)) * (3.0f - 2.0f * a) * (a * fall) * (a * fall) * radial;
-                L = -r1.xyz;
-                range = 2000.0f;
-            }
-            else
-            {
-                const float dist = sqrt(dist2);
-                L = d / max(dist, 1e-4f);
-                const float fall = saturate(1.0f - SafePow(max(k * dist2, 0.0f), pHi));
-                att = (noInvSq ? 1.0f : 1.0f / (dist2 + 1.0f)) * fall * fall;
-                if (type == 2)
-                {
-                    const float along = dot(-d, r1.xyz);
-                    const float a = saturate((along - r1.w) * 2.0f);
-                    const float cosA = saturate(dot(-L, r1.xyz));
-                    const float cone = saturate(SafePow(saturate((cosA - r4.y) / max(LightRows[row + 6].w - r4.y, 1e-4f)), pLo));
-                    att *= (3.0f - 2.0f * a) * a * a * cone;
-                }
-                range = dist - 0.1f;
-            }
+            const float att = DlAtten(type, l, P, L, range);
             const float ndl = saturate(dot(N, L));
-            const float3 c = colour * att * ndl;
+            const float3 c = l.colour * (att * ndl * 0.31830989f);
             if (!(max(c.r, max(c.g, c.b)) > 1e-5f) || !all(isfinite(c)))
                 continue;
-            // 0.4.3: only lamps bright enough to matter get the shadow ray (the first few found were often faint ones,
-            // leaving the bright lamp next to the surface unshadowed: fireflies in room reflections).
-            // 0.5.191: only lamps the game itself shadows (flags bit 20, as the on-screen lamp pass since 0.5.38): fill lamps the
-            // game leaves unshadowed often sit inside their fixtures. Nearest hit, stepping past coarse stand-ins (hit group 3:
-            // giant blocks, ground tiles), which never block lamps (0.5.188).
-            if (shadowsLeft > 0 && range > 0.1f && ((r0.x >> 20) & 1u) != 0u &&
-                dot(c, float3(0.2126f, 0.7152f, 0.0722f)) > 0.02f * LocalLightScale)
+            // the strongest shadowMax lamps the game shadows get a shadow ray (0.5.191: only game-shadowed ones; fill lamps
+            // often sit inside their fixtures); a lamp pushed out of the list goes in unshadowed.
+            if (shadowMax > 0 && l.gameShadow && range > 0.1f)
             {
-                --shadowsLeft;
-                RayDesc sray;
-                sray.Origin = pw + nw * 0.05f;
-                sray.Direction = rr * L.x + uu * L.y + f * L.z;
-                sray.TMin = 0.0f;
-                sray.TMax = range;
-                RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> sq;
-                bool blocked = false;
-                [loop] for (uint tries = 0; tries < 3; ++tries)
+                const float w = dot(c, lw);
+                uint weakest = 0;
+                [unroll] for (uint t = 1; t < 4; ++t) if (t < shadowMax && topW[t] < topW[weakest]) weakest = t;
+                if (w > topW[weakest])
                 {
-                    sq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
-                    PROCEED_ALPHA(sq)
-                    if (sq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-                        break;
-                    if (sq.CommittedInstanceContributionToHitGroupIndex() == 3u)
-                    {
-                        sray.TMin = sq.CommittedRayT() + 0.01f;
-                        continue;
-                    }
-                    blocked = true;
-                    break;
-                }
-                if (blocked)
+                    sum += topC[weakest];
+                    topC[weakest] = c; topL[weakest] = L; topW[weakest] = w; topR[weakest] = range;
                     continue;
+                }
             }
             sum += c;
         }
+    }
+    // 0.5.224: a lamp giving under 3% of this hit's lamp light gets no shadow ray (its shadow can't be seen next to the rest)
+    const float total = dot(sum + topC[0] + topC[1] + topC[2] + topC[3], lw);
+    [unroll] for (uint t = 0; t < 4; ++t)
+    {
+        if (!(topW[t] > 0.0f))
+            continue;
+        if (topW[t] < 0.03f * total)
+        {
+            sum += topC[t];
+            continue;
+        }
+        // Nearest hit, stepping past coarse stand-ins (hit group 3: giant blocks, ground tiles; 0.5.188) and, once, a layer
+        // lying right on the surface (kLampCoverGap, as the on-screen pass).
+        RayDesc sray;
+        sray.Origin = pw + nw * 0.05f;
+        sray.Direction = rr * topL[t].x + uu * topL[t].y + f * topL[t].z;
+        sray.TMin = 0.0f;
+        sray.TMax = topR[t];
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> sq;
+        bool blocked = false, coverSkipped = false;
+        [loop] for (uint tries = 0; tries < 3; ++tries)
+        {
+            sq.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, sray);
+            PROCEED_ALPHA(sq)
+            if (sq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+                break;
+            const bool cover = !coverSkipped && sq.CommittedRayT() <= kLampCoverGap;
+            if (sq.CommittedInstanceContributionToHitGroupIndex() == 3u || cover)
+            {
+                coverSkipped = coverSkipped || cover;
+                sray.TMin = sq.CommittedRayT() + 0.01f;
+                continue;
+            }
+            blocked = true;
+            break;
+        }
+        if (!blocked)
+            sum += topC[t];
     }
     return sum * LocalLightScale;
 }
@@ -1096,13 +1220,24 @@ void TraceGlossy(uint2 q)
         radiance = ShadeHit(ray.Origin, r, rq.CommittedRayT(), rq.CommittedInstanceID(), rq.CommittedPrimitiveIndex(),
             rq.CommittedTriangleBarycentrics(), rq.CommittedObjectToWorld3x4(), sf.probe * ProbeAmbient, 1.0f / max(sf.e, 1e-6f),
             float2(sf.viewDist * pix, pix + 0.25f * alpha));
+        // 0.5.222: the hit's own light (material emission, glow memory) kept apart: the cap below is for our lamp-lit shading
+        // only. It capped emitters too: a ceiling light reflected in a Neon floor vanished as soon as the light left the
+        // screen (on screen the reflection takes its real brightness, HDR ~11.7; off screen our shading was cut to 4x the
+        // game's dim probe).
+        float3 own = g_shEmission;
         if ((Flags & 16384u) && rq.CommittedInstanceID() < kShadeCacheCap)  // 0.5.75: the object's learned correction
         {
             const float4 corr = asfloat(Rad.Load4(ShadeCacheAddr(rq.CommittedInstanceID())));
             if (corr.w > 0.5f && all(isfinite(corr)))
+            {
                 radiance *= clamp(corr.rgb, 1.0f / 64.0f, 8.0f);  // 0.5.189: was 0.25
-            radiance += GlowOf(ReflGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID());  // 0.5.109
+                own *= clamp(corr.rgb, 1.0f / 64.0f, 8.0f);
+            }
+            const float3 glow = GlowOf(ReflGlowAddr(rq.CommittedInstanceID()), rq.CommittedInstanceID());  // 0.5.109
+            radiance += glow;
+            own += glow;
         }
+        own = min(own, radiance);
         // 0.5.32: an off-screen hit is lit only by the sun, the game's lamps and a weak ambient term, while the game's
         // probe saw that direction fully lit (bounce light, emissives). Metals show nothing but their reflection, so they
         // went near-black (copper columns, The Viewport's facade) and the dark samples smeared across frames. Never darker
@@ -1117,12 +1252,14 @@ void TraceGlossy(uint2 q)
         // glossy by fReflectionGloss reflected an object 24 m away that our lamps lit to 2.6 HDR (0.035 without lamps; the
         // game's probe 0.036), 70x the game: a bright spot on the ceiling. Only our own shading is capped: hits taken from
         // the screen keep their real colour.
+        // 0.5.222: 2x (was 4x), and only the lamp-lit part: Neon, glossy walls reflected a floor our lamps lit to HDR 8-9 while
+        // the game shows it at ~0.5; 4x the probe still left it 2-4x too bright.
         {
             const float3 lw = float3(0.2126f, 0.7152f, 0.0722f);
-            const float cap = 4.0f * dot(sf.probe, lw) + 0.05f / max(sf.e, 1e-6f);
-            const float lum = dot(radiance, lw);
-            if (lum > cap)
-                radiance *= cap / lum;
+            const float cap = 2.0f * dot(sf.probe, lw) + 0.05f / max(sf.e, 1e-6f);
+            const float3 lit = max(radiance - own, 0.0f);
+            const float lum = dot(lit, lw);
+            radiance = (lum > cap ? lit * (cap / lum) : lit) + own;
         }
         radiance *= SpecularOcclusion(sf.ndv, sf.ao, sf.rough);  // 0.2.29: was the plain AO
     }
@@ -1152,7 +1289,7 @@ void TraceGlossy(uint2 q)
         // phantoms, windows), player skipped: what is hidden from reflections along this ray. Neon: a floor reflected a
         // screen straight through a big billboard standing in the way.
         RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> aq;
-        aq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xF6u, ray);
+        aq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xB6u, ray);
         PROCEED_ALPHA_NOPLAYER(aq)
         const bool ah = aq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
         const uint aInst = ah ? aq.CommittedInstanceID() : 0xFFFFFFFFu;
@@ -1547,6 +1684,146 @@ void Glass(uint3 tid : SV_DispatchThreadID)
         Rad.Store3(416, asuint(scene));
         Rad.Store(428, asuint(Exposure()));
     }
+    // 0.5.236: RT water reflections (prototype). The game draws water in its own forward pass, not in the G-buffer, so the
+    // main reflection pass never sees it. Here, after the water is drawn: a camera ray against the water tiles only (mask
+    // 0x40) up to the opaque surface; where it hits, the pixel is water. A mirror ray off the tile (water F0 0.02, a fixed
+    // per-pixel GGX jitter of WaterRough, then GlassComposite's blur) is shaded like a glass reflection and added; the game's
+    // own water colour is dimmed by Fresnel x WaterReplace first, so its cubemap reflection doesn't double the RT one.
+    // No wave normals yet (the tile is flat): the game's waves stay in its own shading underneath.
+    #define WaterRough    f16tof32(asuint(GlassRoughScale) & 0xFFFFu)  // 0.5.239: half floats: roughness | reflectivity << 16
+    #define WaterBase     f16tof32(asuint(GlassRoughScale) >> 16)
+    #define WaterReplace  MinWeight
+    #define WaterStrength f16tof32(SmoothTypes & 0xFFFFu)  // 0.5.237: half floats: strength | wave slope << 16
+    #define WaterWaves    f16tof32(SmoothTypes >> 16)
+    if ((Flags & (1u << 22)) && !(Flags & 8u))
+    {
+        Texture2D<float> wDepthTex = ResourceDescriptorHeap[GlassDepthIndex];
+        const float wDepth = wDepthTex.Load(int3(p, 0));
+        const float2 wuv = (float2(p) + 0.5f) / float2(Size);
+        const float2 wndc = float2(wuv.x * 2.0f - 1.0f, 1.0f - wuv.y * 2.0f);
+        const float4 wNear = wndc.x * PerSceneRows[13] + wndc.y * PerSceneRows[14] + PerSceneRows[15] + PerSceneRows[16];
+        const float3 wdir = normalize(wNear.xyz / wNear.w);
+        float wOpaque = 1.0e5f;
+        if (wDepth > 0.0f)
+        {
+            const float4 wh = wndc.x * PerSceneRows[13] + wndc.y * PerSceneRows[14] + wDepth * PerSceneRows[15] + PerSceneRows[16];
+            wOpaque = length(wh.xyz / wh.w);
+        }
+        RayDesc wr;
+        wr.Origin = PerSceneRows[0].xyz;
+        wr.Direction = wdir;
+        wr.TMin = 0.05f;
+        // 0.5.240: up to just PAST the depth: the Water pass writes depth, so the depth here is often the water surface
+        // itself, and stopping short of it (0.5.236-0.5.239) found no water at all.
+        wr.TMax = min(wOpaque + 0.15f + wOpaque * 0.005f, 3000.0f);
+        if (wr.TMax > wr.TMin)
+        {
+            RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> wq;
+            wq.TraceRayInline(Scene, RAY_FLAG_NONE, 0x40u, wr);
+            wq.Proceed();
+            if (wq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            {
+                const float tw = wq.CommittedRayT();
+                float3 wn = GeometricNormal(wq.CommittedInstanceID(), wq.CommittedPrimitiveIndex(), wq.CommittedObjectToWorld3x4(), wdir);
+                // 0.5.237: animated ripples (four directional waves, 0.6-6 m long, sum of slopes scaled to fWaterWaves) on an
+                // up-facing surface, until the game's own wave normals are found (the water survey in the log).
+                if (WaterWaves > 0.0f && wn.z > 0.7f)
+                {
+                    const float3 wp = wr.Origin + wdir * tw;
+                    const float tsec = float(Frame) / 60.0f;
+                    const float4 kW[4] = { float4(0.83f, 0.56f, 5.7f, 1.6f), float4(-0.45f, 0.89f, 2.9f, 1.1f),
+                                           float4(0.97f, -0.24f, 1.3f, 0.75f), float4(-0.71f, -0.70f, 0.63f, 0.5f) };
+                    const float kS[4] = { 0.40f, 0.30f, 0.20f, 0.10f };
+                    float2 slope = 0.0f;
+                    [unroll] for (uint i = 0; i < 4; ++i)
+                    {
+                        const float kk = 6.2831853f / kW[i].z;
+                        slope += kW[i].xy * (kS[i] * cos(kk * (dot(kW[i].xy, wp.xy) - kW[i].w * tsec)));
+                    }
+                    wn = normalize(float3(-slope * WaterWaves, 1.0f));
+                }
+                const float ndvW = saturate(dot(wn, -wdir));
+                const float fw = 0.02f + 0.98f * pow(1.0f - ndvW, 5.0f);
+                float3 rw = reflect(wdir, wn);
+                if (WaterRough > 0.0f)  // fixed per pixel (no frame-to-frame noise), smoothed by GlassComposite's blur
+                {
+                    const float2 u = float2(Ign(float2(p)), Ign(float2(p.yx) + 17.0f));
+                    rw = SampleGgxReflection(wn, -wdir, WaterRough * WaterRough, u);
+                }
+                RayDesc wray;
+                wray.Origin = wr.Origin + wdir * tw + wn * (0.02f + tw * 0.001f);
+                wray.Direction = rw;
+                wray.TMin = 0.0f;
+                wray.TMax = MaxDistance;
+                RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> wrq;
+                wrq.TraceRayInline(Scene, RAY_FLAG_NONE, kReflectMask, wray);
+                PROCEED_ALPHA_NOPLAYER(wrq)
+                const float we = max(Exposure(), 1e-6f);
+                float3 wrad;
+                if (wrq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                {
+                    const float pix = PixelAngle();
+                    wrad = ShadeHit(wray.Origin, rw, wrq.CommittedRayT(), wrq.CommittedInstanceID(), wrq.CommittedPrimitiveIndex(),
+                        wrq.CommittedTriangleBarycentrics(), wrq.CommittedObjectToWorld3x4(), Ambient.xxx * ProbeAmbient / we, 1.0f / we,
+                        float2(tw * pix, pix));
+                    if ((Flags & (1u << 20)) && wrq.CommittedInstanceID() < kShadeCacheCap)
+                    {
+                        const float4 corr = asfloat(Rad.Load4(ShadeCacheAddr(wrq.CommittedInstanceID())));
+                        if (corr.w > 0.5f && all(isfinite(corr)))
+                            wrad *= clamp(corr.rgb, 1.0f / 64.0f, 8.0f);
+                        wrad += GlowOf(ReflGlowAddr(wrq.CommittedInstanceID()), wrq.CommittedInstanceID());
+                    }
+                    // last frame's lit image where the hit was on screen (as glass, 0.5.70)
+                    if (Flags & 2048u)
+                    {
+                        const float3 prel = wray.Origin + rw * wrq.CommittedRayT() - asfloat(Out.Load3(GlassCamBase));
+                        const float4 clip = prel.x * asfloat(Out.Load4(GlassCamBase + 80)) + prel.y * asfloat(Out.Load4(GlassCamBase + 96)) +
+                                            prel.z * asfloat(Out.Load4(GlassCamBase + 112)) + asfloat(Out.Load4(GlassCamBase + 128));
+                        if (clip.w > 1e-4f)
+                        {
+                            const float2 uvp = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
+                            if (all(uvp >= 0.0f) && all(uvp < 1.0f))
+                            {
+                                const uint2 pp = min(uint2(uvp * float2(Size)), Size - 1);
+                                const uint2 d = PrevFrame.Load2((pp.y * Size.x + pp.x) * 8);
+                                const float expect = length(prel);
+                                if (abs(PrevDistance(d.y) - expect) < 0.03f * expect + 0.1f)
+                                    wrad = UnpackR11G11B10(d.x) / we;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    // sky: no RT result; leave the game's own (sky) reflection there
+                    wrad = -1.0f;
+                }
+                // 0.5.239: crosshair ring (stage 6 = water): the water tile, its distance, what the reflection hit, the weight.
+                ringInst = wq.CommittedInstanceID();
+                ringT = tw;
+                if (wrq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                {
+                    ringHit = wrq.CommittedInstanceID();
+                    ringHitLod = Lods.Load(ringHit * 80u);
+                    ringBits |= 128u;
+                }
+                if (wrad.x >= 0.0f)
+                {
+                    wrad = min(wrad, 4.0f / we);
+                    // 0.5.239: the game's water is far more reflective than real water (physical Fresnel: 2-5% at usual viewing
+                    // angles), so the RT reflection was too faint to see (a companion on the bank didn't show). The weight now
+                    // starts at WaterBase (fRTWaterReflectivity, 0.35) and rises to 1 at grazing angles.
+                    const float k = saturate(lerp(saturate(WaterBase), 1.0f, fw) * max(WaterStrength, 0.0f));
+                    ringValid = k;
+                    ringLum = dot(wrad * we, float3(0.3f, 0.59f, 0.11f));
+                    Out.Store(addr, PackR11G11B10(scene * (1.0f - saturate(k) * saturate(WaterReplace))));
+                    Out.Store2(reflAddr, uint2(PackR11G11B10(wrad * we * k), asuint(max(tw, 1e-3f))));
+                }
+                GLASS_RING(6u)
+                return;  // a water pixel (glass in front of water isn't handled yet)
+            }
+        }
+    }
     // Debug colours (0.2.56): blue = not covered by OIT glass; magenta = covered, camera ray found nothing; pure red =
     // covered, but the depth buffer leaves the ray no room; yellow = hit a glass-tagged instance; white = hit an
     // instance not tagged as glass (still reflected). 0.5.61: orange = hit an object the game doesn't draw as glass
@@ -1623,13 +1900,13 @@ void Glass(uint3 tid : SV_DispatchThreadID)
         if (tagged)
         {
             RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> fq;
-            fq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xEBu, pf);
+            fq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xABu, pf);
             GLASS_CAMERA_PROCEED(fq)
             GLASS_FALLBACK_OK(fq, useFall)
         }
         if (useFall)
         {
-            gq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xEBu, pf);  // 0.2.64: everything except effects (mask 0x04)
+            gq.TraceRayInline(Scene, RAY_FLAG_NONE, 0xABu, pf);  // 0.2.64: everything except effects (mask 0x04)
             GLASS_CAMERA_PROCEED(gq)
             gcFall = min(gc_, 65535u);
             ringBits |= 512u;  // fallback used
@@ -1932,13 +2209,34 @@ void GlassScoreUpdate(uint3 tid : SV_DispatchThreadID)
     // game draws as an ordinary solid surface (never see-through where the glass ray finds it) gets the bit; the TLAS
     // build then gives it the solid mask too, so reflection rays stop passing through it. Set only when both the score and
     // this frame's samples say solid (a new pane starts at score 0 but samples near 1), cleared once either says see-through.
+    // 0.5.225: cleared only by the score (was: either), so one frame of see-through samples no longer flips it (~0.2 s now);
+    // and a second bit per material (family << 15 | material index, after the record bits): set with a record's bit,
+    // cleared when a record of that material scores see-through. The TLAS build gives a new copy of a material known to be
+    // drawn solid the solid mask from its first frame. The 0.5.224 soak run: 1,245 glass -> drawn-solid switches near the
+    // camera (materials 672, 141, 261, 105), each a copy walked up to that started as glass (lamp light, reflections and
+    // GI through it) and turned solid a moment later: lamp, GI and reflection pops.
     if ((Flags & 2u) && c.x >= 4u)
     {
         const uint word = (i >> 5) * 4u, bit = 1u << (i & 31u);
+        const uint bucket = Lods.Load(i * 80);
+        const uint mkey = ((bucket & 0x1Fu) << 15) | ((bucket >> 13) & 0x7FFFu);
+        const uint mword = GlassStatCap / 8u + (mkey >> 5) * 4u, mbit = 1u << (mkey & 31u);
+        // 0.5.227: + a "known see-through" bit per record (after the material bits). The material bit applies only to copies
+        // not scored yet: a see-through copy of a material that also has solid copies (materials 76, 1545) followed the
+        // material bit, which its own score kept clearing and the solid copies kept setting: ~2,400 flips each way per run.
+        const uint gword = GlassStatCap / 8u + 131072u + word;
         if (s < 0.15f && ratio < 0.15f)
+        {
             Rad.InterlockedOr(word, bit);
-        else if (s > 0.5f || ratio > 0.5f)
+            Rad.InterlockedOr(mword, mbit);
+            Rad.InterlockedAnd(gword, ~bit);
+        }
+        else if (s > 0.5f)
+        {
             Rad.InterlockedAnd(word, ~bit);
+            Rad.InterlockedAnd(mword, ~mbit);
+            Rad.InterlockedOr(gword, bit);
+        }
     }
 }
 
@@ -2533,83 +2831,6 @@ void ReflTemporal(uint3 tid : SV_DispatchThreadID)
 static const uint kDlTile = 16;
 static const uint kDlMaxPerTile = 64;
 
-// Decodes light i (camera-space record) into: position (camera space), axis, falloff parameters. Returns false if the
-// record isn't a plausible light.
-struct DlLight
-{
-    float3 pos, axis, colour;
-    float  k, nearOff, pHi, pLo, r4x, r4y, coneEnd;
-    bool   noInvSq;
-    uint   channels;  // 0.4.4: row 0.y, light-channel mask (ANDed with the pixel's G-buffer type word bits 4..7)
-    bool   gameShadow;  // 0.5.38: row 0.x bit 20 = the game casts shadows from this lamp (has shadow data in cb0)
-};
-
-bool DlLoad(uint i, out DlLight l)
-{
-    const uint row = i * 8;
-    const uint4 r0 = asuint(LightRows[row]);
-    const float4 r1 = LightRows[row + 1], r2 = LightRows[row + 2], r3 = LightRows[row + 3], r4 = LightRows[row + 4];
-    const uint r5w = asuint(LightRows[row + 5].w);
-    l.pos = r2.xyz;
-    l.axis = r1.xyz;
-    l.nearOff = r1.w;
-    l.colour = r3.xyz;
-    l.k = asfloat(r0.z);
-    l.pHi = f16tof32(r5w >> 16);
-    l.pLo = f16tof32(r5w & 0xFFFFu);
-    l.r4x = r4.x;
-    l.r4y = r4.y;
-    l.coneEnd = LightRows[row + 6].w;
-    l.noInvSq = (r0.w & 1u) != 0;
-    l.channels = r0.y;
-    l.gameShadow = ((r0.x >> 20) & 1u) != 0;
-    return l.k >= 0.0f && l.k < 1.0e8f && all(l.colour >= 0.0f) && max(l.colour.r, max(l.colour.g, l.colour.b)) < 1.0e6f &&
-           all(isfinite(l.pos));
-}
-
-// Irradiance-scale attenuation and direction (camera space) of light `l` of `type` at camera-space point P, as the game
-// computes it. range = shadow-ray length.
-float DlAtten(uint type, DlLight l, float3 P, out float3 L, out float range)
-{
-    const float3 d = l.pos - P;
-    const float dist2 = dot(d, d);
-    float att;
-    if (type == 1)
-    {
-        const float along = dot(-d, l.axis);
-        const float a = saturate((along - l.nearOff) * 2.0f);
-        const float fall = saturate(1.0f - SafePow(max(l.k * along * along, 0.0f), l.pHi));
-        const float rad = length(cross(l.axis, -d));
-        const float t = saturate((rad - l.r4y) / (l.r4x - l.r4y));
-        const float radial = SafePow(max(t * t * (3.0f - 2.0f * t), 0.0f), l.pLo);
-        att = (l.noInvSq ? 1.0f : 1.0f / (along * along + 1.0f)) * (3.0f - 2.0f * a) * (a * fall) * (a * fall) * radial;
-        L = -l.axis;
-        range = 2000.0f;
-    }
-    else
-    {
-        const float dist = sqrt(dist2);
-        L = d / max(dist, 1e-4f);
-        const float fall = saturate(1.0f - SafePow(max(l.k * dist2, 0.0f), l.pHi));
-        att = (l.noInvSq ? 1.0f : 1.0f / (dist2 + 1.0f)) * fall * fall;
-        if (type == 2)
-        {
-            const float along = dot(-d, l.axis);
-            const float a = saturate((along - l.nearOff) * 2.0f);
-            const float cosA = saturate(dot(-L, l.axis));
-            const float cone = saturate(SafePow(saturate((cosA - l.r4y) / max(l.coneEnd - l.r4y, 1e-4f)), l.pLo));
-            att *= (3.0f - 2.0f * a) * a * a * cone;
-        }
-        // 0.5.39: stop the shadow ray short of the lamp by its near offset (the game's shadows start there too), and by at
-        // least 30 cm. Lamps sit inside their fixtures (strip lights above Jemison's posters): stopping 10 cm short, the
-        // ray hit the lamp's own housing and the posters it lights went dark.
-        // 0.5.42: and nothing in the last 30% of the way to the lamp. The 0.5.41 probe at a Jemison poster: its main lamp
-        // (game-shadowed) was blocked by trim 1.8 m from the lamp, 25% of the way, while the game lit the poster. Shadow maps
-        // lose such near-light occluders (near plane, bias, resolution); occluders nearer the surface still shadow.
-        range = dist - max(max(0.3f, l.nearOff + 0.1f), 0.3f * dist);
-    }
-    return att;
-}
 
 // 0.5.40: lamp probe. Every lamp within 8 m of the centre surface (box lights at any distance), as our RT lamp pass sees
 // it, for comparing with the game's lighting. Header: 'LAMP', count, pixel light channels, view distance. Then 64 bytes
@@ -2642,8 +2863,14 @@ void DumpLamps(uint dl, float3 posRel, float3 n, uint pixelChannels, float viewD
             Rad.Store4(o, uint4(i | (type << 16), asuint(LightRows[i * 8].x), l.channels, asuint(l.k)));
             Rad.Store4(o + 16, asuint(float4(l.nearOff, l.pHi, l.pLo, l.r4x)));
             Rad.Store4(o + 32, asuint(float4(l.r4y, l.coneEnd, dist, att)));
+            const float tailEnd = g_dlTailEnd;  // 0.5.230: the near-lamp stretch (LampTailBlocked), +4 = exists, +8 = blocked
+            bool tailBlocked = false;
+            if (att > 0.0f && range > 0.1f && tailEnd > range + 0.05f)
+                tailBlocked = LampTailBlocked(PerSceneRows[0].xyz + posRel + n * (0.03f + viewDist * 0.001f), rr * L.x + uu * L.y + f * L.z,
+                                              range, tailEnd);
             Rad.Store4(o + 48, asuint(float4(saturate(dot(N, L)), dot(l.colour, float3(0.2126f, 0.7152f, 0.0722f)),
-                dot(normalize(P - l.pos), l.axis), (l.noInvSq ? 1.0f : 0.0f) + (l.gameShadow ? 2.0f : 0.0f))));
+                dot(normalize(P - l.pos), l.axis), (l.noInvSq ? 1.0f : 0.0f) + (l.gameShadow ? 2.0f : 0.0f) +
+                (tailEnd > range + 0.05f ? 4.0f : 0.0f) + (tailBlocked ? 8.0f : 0.0f))));
             // 0.5.41: the shadow ray our RT lamp pass would trace (same origin, direction and length): hit distance (-1 =
             // reached the lamp), the instance and the LOD dword of what blocked it, and the ray length.
             float hitT = -1.0f;
@@ -2817,6 +3044,7 @@ void DlCull(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gi : SV_
 
 [numthreads(8, 8, 1)]
 #define DlLampRadius SunIntensity  // 0.5.79: lamp size for soft shadows, metres (the lamp pass has no sun term)
+#define DlAlphaRadius Ambient     // 0.5.234: the same for alpha-tested blockers (fRTLampGrateSoftness; no ambient term here)
 void DlShade(uint3 tid : SV_DispatchThreadID)
 {
     const uint2 p = tid.xy;
@@ -2853,8 +3081,8 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
     // Strongest few lamps get a shadow ray; the rest are added unshadowed.
     const uint shadowMax = min(LocalShadowMax & 0xFFu, 8u);  // 0.4.8: up to 8 (Ultra)
     float3 topD[8], topS[8], topL[8];
-    float topW[8], topRange[8];
-    [unroll] for (uint z = 0; z < 8; ++z) { topD[z] = 0; topS[z] = 0; topL[z] = 0; topW[z] = 0; topRange[z] = 0; }
+    float topW[8], topRange[8], topTail[8];  // 0.5.229: + tail end (LampTailBlocked)
+    [unroll] for (uint z = 0; z < 8; ++z) { topD[z] = 0; topS[z] = 0; topL[z] = 0; topW[z] = 0; topRange[z] = 0; topTail[z] = 0; }
     float3 sumD = 0.0f, sumS = 0.0f;
     const uint tile = (p.y / kDlTile) * DlTilesX + (p.x / kDlTile);
     // 0.5.18: the near or far list of this tile, by this pixel's depth against the tile's split (same test as DlCull)
@@ -2899,6 +3127,7 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
             sumD += topD[weakest];  // the entry it replaces goes in unshadowed
             sumS += topS[weakest];
             topD[weakest] = d; topS[weakest] = s; topW[weakest] = w; topL[weakest] = L; topRange[weakest] = range;
+            topTail[weakest] = g_dlTailEnd;
         }
         else
         {
@@ -2908,12 +3137,16 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
     }
     const float3 origin = PerSceneRows[0].xyz + posRel + n * (0.03f + viewDist * 0.001f);
     uint selfInst = 0xFFFFFFFEu;  // 0.5.80: looked up only if a shadow ray is blocked right at the surface
+    // 0.5.224: a lamp giving under 3% of this pixel's lamp light gets no shadow ray. Ultra traced up to 8 shadow rays per pixel
+    // at full resolution, most for faint lamps whose shadow can't be seen next to the bright ones (lamp pass up to 12 ms).
+    float wTotal = dot(sumD, float3(0.2126f, 0.7152f, 0.0722f)) * kPi;
+    [unroll] for (uint z2 = 0; z2 < 8; ++z2) wTotal += topW[z2];
     [unroll] for (uint t = 0; t < 8; ++t)
     {
         if (!(topW[t] > 0.0f))
             continue;
         bool lit = true;
-        if (t < shadowMax && topRange[t] > 0.1f)
+        if (t < shadowMax && topRange[t] > 0.1f && topW[t] >= 0.03f * wTotal)
         {
             uint blocker;
             // 0.5.79: soft lamp shadows. The ray aims at a random point on a disc of radius DlLampRadius around the lamp,
@@ -2933,7 +3166,32 @@ void DlShade(uint3 tid : SV_DispatchThreadID)
                 len = length(toLamp) - 0.1f;
                 dirW = toLamp / max(length(toLamp), 1e-4f);
             }
+            g_lampRayFlags = RAY_FLAG_CULL_NON_OPAQUE;  // 0.5.232: opaque blockers only (soft); alpha-tested below (hard)
             lit = len <= 0.1f || LampShadowHit(origin, dirW, len, viewDist, n, posRel, selfInst, blocker) < 0.0f;
+            g_lampRayFlags = RAY_FLAG_NONE;
+            // 0.5.229: grates and fences near the lamp. 0.5.231: aimed at the lamp's centre, not the soft-shadow disc: a grate
+            // 0.4 m from its lamp, with the 0.25 m disc, threw a ~1 m penumbra on a wall 2 m away, so its 10 cm grid averaged
+            // out to even light (probe: the stretch was BLOCKED for one lamp, yet no grid showed). The game's shadow is sharp.
+            // 0.5.232: the whole way (from kLampCoverGap), not only the last stretch: near the ceiling the light crosses the grate
+            // further from the lamp, in the soft part of the ray, so the grid's shadow stopped partway up the wall.
+            // 0.5.234: a small disc of its own (fRTLampGrateSoftness, 4 cm), so grate shadows are a little soft, not razor sharp.
+            if (lit && topRange[t] > 0.1f)
+            {
+                float3 dirA = rr * topL[t].x + uu * topL[t].y + f * topL[t].z;
+                const float lenA = max(topTail[t], topRange[t]);
+                if (DlAlphaRadius > 0.0f)
+                {
+                    const float3 ta = normalize(abs(dirA.z) < 0.9f ? cross(dirA, float3(0.0f, 0.0f, 1.0f)) : cross(dirA, float3(1.0f, 0.0f, 0.0f)));
+                    const float3 ba = cross(dirA, ta);
+                    const float fa = float(Frame & 63u);
+                    const float a1 = Ign(float2(p) + 7.31f * fa + 41.3f * float(t) + 3.0f);
+                    const float a2 = Ign(float2(p.yx) + 2.17f * fa + 17.9f * float(t) + 11.0f);
+                    const float ra = DlAlphaRadius * sqrt(a1), pa = 6.2831853f * a2;
+                    const float3 toA = dirA * (lenA + 0.35f) + (ta * cos(pa) + ba * sin(pa)) * ra;  // a point near the lamp
+                    dirA = toA / max(length(toA), 1e-4f);
+                }
+                lit = !LampTailBlocked(origin, dirA, kLampCoverGap, lenA);
+            }
         }
         // 0.5.106: lamp shadows fade in after a load (unshadowed light fades out).
         const float wl = lit ? 1.0f : 1.0f - RtFade();

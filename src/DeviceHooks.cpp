@@ -6,6 +6,7 @@
 #include <SFSE/SFSE.h>  // CommonLibSF must come before any Windows headers
 
 #include "DeviceHooks.h"
+#include "Soak.h"  // 0.5.205
 
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -354,12 +355,25 @@ namespace rt
         std::atomic<bool>            g_blankOn{ false };
         std::atomic<std::uint64_t>   g_blankCount{ 0 };
         thread_local bool            t_noBlank = false;  // 0.5.131
+        std::atomic<std::uint64_t>   g_blankKept{ 0 };   // 0.5.229: probe views written inside a pass that keeps them
+        std::mutex                   g_protectLock;      // 0.5.233: water tables (ProtectFromCubemapBlanking)
+        std::vector<std::pair<SIZE_T, SIZE_T>> g_protected;
+        bool ProtectedSlot(SIZE_T cpu)
+        {
+            std::lock_guard lock(g_protectLock);
+            for (const auto& r : g_protected)
+                if (cpu >= r.first && cpu < r.second) return true;
+            return false;
+        }
         void BlankIfProbe(ID3D12Device* d, Heap* heap, const BufferView* v, SIZE_T cpu)
         {
+            if (t_noBlank && v && v->texture && v->texture == g_blankProbe.load(std::memory_order_relaxed) && g_blankOn.load(std::memory_order_relaxed))
+                g_blankKept.fetch_add(1, std::memory_order_relaxed);
             if (t_noBlank || !heap || !heap->gpuStart || !v || v->uav || !v->texture || !g_blankOn.load(std::memory_order_relaxed)) return;
             ID3D12Resource* probe = g_blankProbe.load(std::memory_order_relaxed);
             ID3D12Resource* black = g_blankBlack.load(std::memory_order_relaxed);
             if (!probe || !black || v->texture != probe || v->viewDim != D3D12_SRV_DIMENSION_TEXTURECUBEARRAY) return;
+            if (ProtectedSlot(cpu)) { g_blankKept.fetch_add(1, std::memory_order_relaxed); return; }  // 0.5.233: a water table
             D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
             sd.Format = g_blankFormat.load(std::memory_order_relaxed);
             sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -688,6 +702,16 @@ namespace rt
     void EnableCubemapBlanking(bool on) { g_blankOn = on; }
     void SuppressCubemapBlankingOnThisThread(bool on) { t_noBlank = on; }
     std::uint64_t CubemapBlankCount() { return g_blankCount.load(); }
+    std::uint64_t CubemapKeptCount() { return g_blankKept.load(); }  // 0.5.229
+    void ProtectFromCubemapBlanking(SIZE_T cpuStart, UINT count)
+    {
+        std::lock_guard lock(g_protectLock);
+        const SIZE_T end = cpuStart + SIZE_T(count) * g_increment;
+        for (const auto& r : g_protected)
+            if (r.first == cpuStart && r.second == end) return;
+        if (g_protected.size() >= 4096) g_protected.clear();
+        g_protected.emplace_back(cpuStart, end);
+    }
     bool DredMarksOn() { return g_dredMarks; }
 
     ID3D12Resource* FindUploadBuffer(D3D12_GPU_VIRTUAL_ADDRESS va, std::uint64_t& offset)
@@ -756,6 +780,25 @@ namespace rt
             shared.CurrentUsage * mb);
     }
 
+    bool VramInfo(ID3D12Device* device, std::uint64_t& used, std::uint64_t& budget)  // 0.5.205: soak heartbeat
+    {
+        if (!device) return false;
+        std::lock_guard lock(g_vramLock);
+        if (!g_adapterTried) {
+            g_adapterTried = true;
+            Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+            if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+                factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&g_adapter));
+            }
+        }
+        if (!g_adapter) return false;
+        DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+        if (FAILED(g_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))) return false;
+        used = local.CurrentUsage;
+        budget = local.Budget;
+        return true;
+    }
+
     float VramUsedFraction(ID3D12Device* device)  // 0.5.100
     {
         if (!device) return 0.0f;
@@ -784,6 +827,7 @@ namespace rt
             reason == DXGI_ERROR_DEVICE_HUNG ? "hung" : reason == DXGI_ERROR_DEVICE_RESET ? "reset" :
             reason == DXGI_ERROR_DRIVER_INTERNAL_ERROR ? "driver internal error" : reason == DXGI_ERROR_INVALID_CALL ? "invalid call" :
             reason == DXGI_ERROR_DEVICE_REMOVED ? "removed (page fault or similar)" : "other");
+        soak::Event("GPU", std::format("GPU DEVICE REMOVED, reason {:#x}: the DRED report is in Starfield RT.log", static_cast<unsigned>(reason)));  // 0.5.205
         ID3D12DeviceRemovedExtendedData* dred = nullptr;
         if (!g_dredOn || FAILED(device->QueryInterface(IID_PPV_ARGS(&dred))) || !dred) {
             REX::WARN("Starfield RT: DRED data unavailable ({})", g_dredOn ? "QueryInterface failed" : "DRED not enabled");

@@ -24,7 +24,7 @@ Why: another modder is posting RT screenshots, so the first working release beco
 
 1. **Open fixes.** Done (0.5.82).
 2. **Frame Generation menu hang.** Fixed (0.5.86). See "Frame Generation hangs" below for later sightings.
-3. **Soak test.** One hour with everything on (Ultra): Neon, New Atlantis, outdoors, several save/loads, fast travel, menus and photo mode. Pass means no crash, hang or flicker, and a steady VRAM line. The first run (0.5.99) found the blockers below.
+3. **Soak test.** 0.5.205 adds the soak monitor and `tools/soak_report.py` for it (routine in docs/TESTING.md). One hour with everything on (Ultra): Neon, New Atlantis, outdoors, several save/loads, fast travel, menus and photo mode. Pass means no crash, hang or flicker, and a steady VRAM line. The first run (0.5.99) found the blockers below.
 4. **Presets and defaults.** 0.5.92/0.5.94: the Gameplay Options menu has Ray Tracing On/Off plus Quality (Low to Ultra); F8 switches everything. Debug keys go in an "advanced" section of the guide. Fold the tuned values into the defaults.
 5. **Performance numbers.** GPU ms per effect (PERF lines) and FPS per preset, in Neon and outdoors, for the Nexus page.
    - Neon, 3440x1440, DLSS Quality:
@@ -42,6 +42,7 @@ Why: another modder is posting RT screenshots, so the first working release beco
    - Recommend DLSS Quality, not DLAA.
 6. **Packaging.**
    - Contents: StarfieldRT.dll, StarfieldRT.ini, StarfieldRT.esm, the script, and a readme.
+   - **Set `[Soak] bSoakMonitor=0` in the shipped ini** (it is on in `dist/` for the soak run).
    - Streamline 2.14.16 requirement. Check what NVIDIA's licences allow us to bundle: Streamline is MIT, but `nvngx_*` has its own terms.
    - MO2/Vortex guide, including the Root Builder pitfall: mixed Streamline versions crash at start-up.
 7. **Nexus page.** "Experimental beta" label, features, before/after shots, known issues, how to report (log path, F8 to compare), GPL-3.0 with a link to the source.
@@ -74,6 +75,7 @@ Ultra, DLSS Quality, mostly FG on. Neon, then Jemison / MAST.
   - 0.5.154: atrium tree glow;
   - the Neon family 12 screen glow.
 - **Shadow pops when the model detail changes.** Proposed: fade the shadow change over a few frames. Waiting on a clip.
+- **RT water reflections (prototype since 0.5.236, left on, parked 2026-12-01).** Owner on 0.5.240: still hardly noticeable; water further out seems to reflect, up close not. Owner: if water reflections work, the version goes to 0.6.0. Next steps when resumed: probe (Numpad .) at close water to see the crosshair ring's WATER stage; check the depth test up close; sample the game's wave normals (Water pass graphics root 3 +29, 1024x1024x5 R8G8_SNORM) instead of the procedural ripples; glass in front of water; water when thin glass is off.
 
 ### Frame Generation hangs
 

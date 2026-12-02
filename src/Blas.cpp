@@ -13,6 +13,7 @@
 #include "GpuTimer.h"
 #include "Reflections.h"  // 0.2.63: ForgetReflectionInputs
 #include "RtShadows.h"    // 0.5.134: PhantomBits
+#include "Soak.h"         // 0.5.205: soak monitor
 
 #include <wrl/client.h>
 
@@ -25,6 +26,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <unordered_map>  // 0.5.215
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -67,6 +69,13 @@ namespace rt
         // 0.5.11: outside loads a changed mesh (the game swapping in a closer level of detail) settles for 10 frames, not
         // 30, so it rejoins RT shadows and reflections sooner (pop-in). Loads keep 30: they hung on half-loaded meshes.
         constexpr std::uint64_t kSettleFramesQuiet = 10;
+        // 0.5.227: meshes the TLAS build wanted within 60 m but had no BLAS for (BuildInstances.hlsl kWantOff). They are checked
+        // every frame and settle for kSettleFramesWanted, then go to the front of the queue. Builds read sanitized copies
+        // (CopyGeometry, 0.1.34), so the short settle is safe outside loads; during loads the scan's 30 frames still apply.
+        constexpr std::uint64_t kSettleFramesWanted = 3;
+        constexpr std::uint32_t kWantOff = 3456, kWantMax = 150, kWantReadback = 7168;
+        std::vector<std::uint32_t> g_wanted;
+        std::uint64_t              g_wantedQueued = 0;
 
         BlasSettings                       g_settings;
         std::mutex                         g_lock;
@@ -297,6 +306,54 @@ namespace rt
                 }
             }
             g_scanStats = stats;
+        }
+
+        // 0.5.227: the fast lane for meshes wanted near the camera (see kSettleFramesWanted). Same rules as ScanMeshes, for only
+        // those records. A new object used to wait 10-20 frames (scan interval + settle) with no shadow: 182-185 pop-ins a run.
+        void CheckWanted(const BufferView& meshes, D3D12_GPU_DESCRIPTOR_HANDLE table, std::uint64_t frame)
+        {
+            if (g_wanted.empty()) return;
+            std::vector<std::uint32_t> want;
+            want.swap(g_wanted);
+            if (SceneSettling()) return;
+            std::sort(want.begin(), want.end());
+            want.erase(std::unique(want.begin(), want.end()), want.end());
+            void* base = nullptr;
+            const std::uint64_t offset = meshes.gpuva - meshes.resource->GetGPUVirtualAddress();
+            const D3D12_RANGE readRange{ static_cast<SIZE_T>(offset), static_cast<SIZE_T>(offset + meshes.sizeBytes) };
+            if (FAILED(meshes.resource->Map(0, &readRange, &base)) || !base) return;
+            const auto* recs = static_cast<const std::uint8_t*>(base) + offset;
+            const std::size_t n = (std::min)(static_cast<std::size_t>(meshes.sizeBytes / kMeshStride), g_entries.size());
+            for (const std::uint32_t i : want) {
+                if (i >= n) continue;
+                std::uint8_t r[kMeshStride];
+                std::memcpy(r, recs + std::size_t(i) * kMeshStride, kMeshStride);
+                std::uint32_t pos, bones, icount, first, vcount;
+                std::memcpy(&pos, r + 0, 4);
+                std::memcpy(&bones, r + 28, 4);
+                std::memcpy(&icount, r + 32, 4);
+                std::memcpy(&first, r + 36, 4);
+                std::memcpy(&vcount, r + 44, 4);
+                if (!(icount && vcount && bones == 0 && icount % 3 == 0 && vcount <= 65536)) continue;
+                auto& e = g_entries[i];
+                const MeshKey key{ pos, first, icount, vcount };
+                if (e.queued || e.skipped || (e.key == key && e.built)) continue;
+                if (e.built && (key.indexCount != e.key.indexCount || key.vertexCount != e.key.vertexCount)) continue;  // slot reuse: the scan retires it
+                if (!(e.pendingKey == key)) {
+                    e.pendingKey = key;
+                    e.pendingSince = frame;
+                    continue;
+                }
+                if (frame - e.pendingSince < kSettleFramesWanted) continue;
+                BufferView vb{};
+                if (!LookupHeapIndex(table, kBindlessFirst + (pos & 0x3FFF), vb) || !vb.resource) continue;
+                e.buildKey = key;
+                e.queued = true;
+                g_queue.push_front(i);
+                ++g_wantedQueued;
+            }
+            const D3D12_RANGE noWrite{ 0, 0 };
+            meshes.resource->Unmap(0, &noWrite);
         }
 
         bool EnsureStaging(ID3D12Device5* device)
@@ -576,7 +633,9 @@ namespace rt
             std::uint32_t               lastInstances = 0;
             // 0.2.2: compaction. The active count is read back kRing frames later and sizes NumDescs.
             ComPtr<ID3D12Resource>      counter;                 // 4-byte UAV
-            ComPtr<ID3D12Resource>      lodPrev;                 // 0.5.183: per-record last LOD entry 0 / 1 (4 MB)
+            ComPtr<ID3D12Resource>      lodPrev;                 // 0.5.183: per-record last LOD entry 0 / 1; 0.5.205: + soak journal state (16 B, 8 MB)
+            bool                        journal[kRing]{};        // 0.5.205: the soak journal was copied into this read-back slot
+            std::uint64_t               blasLive = 0;            // 0.5.205: live BLAS count (counted every 60 frames)
             std::uint64_t               lodSwaps[48]{};          // 0.5.183: summed over 600 frames
             std::uint32_t               lodSwapFrames = 0;
             ComPtr<ID3D12Resource>      counterReadback[kRing];
@@ -647,7 +706,10 @@ namespace rt
         std::atomic<bool> g_skinDumpRequested{ false };  // 0.5.52
         // 0.5.66: near-camera instance dump (Numpad .): BuildInstances writes it into the counter buffer after +64.
         constexpr std::uint64_t kCounterBytes = 64 + 48 * 64;            // near-camera dump (read back on request)
-        constexpr std::uint64_t kCounterAllocBytes = 4096 + 2 * (1u << 19) * 4;  // 0.5.102: + duplicate counts at 4088 and two hash tables
+        constexpr std::uint64_t kCounterAllocBytes = 4096 + 2 * (1u << 19) * 4 + 8192;  // 0.5.102: + duplicate counts at 4088 and two hash tables; 0.5.205: + soak journal
+        constexpr std::uint64_t kJournalOff = 4096 + 2 * (1u << 19) * 4;  // 0.5.205: BuildInstances.hlsl kJournalOff
+        constexpr std::uint32_t kJournalMax = 128;
+        constexpr std::uint64_t kJournalBytes = 32 + kJournalMax * 48;
 
         // 0.5.100: while local VRAM is nearly full (Jemison soak test: 97% of budget, 90-100 ms frames), shrink the RT scene
         // range and raise the size-on-screen cut, in steps once a second; grow back once there is room again.
@@ -692,7 +754,23 @@ namespace rt
         // 0.5.50/0.5.53 SlotState layout: [0, 4096) 32 B per slot, 4096 last-move frame, [8192, +128 x 176) probe records
         constexpr std::uint64_t kSkinStateB = 8192 + kSkinSlotsMax * 176;      // 0.5.200: second state copy (frame parity)
         static_assert(kSkinStateB == 8192 + 128 * 176, "SkinVertices.hlsl kStateB assumes 128 slots");
-        constexpr std::uint64_t kSkinStateBytes = kSkinStateB + kSkinSlotsMax * 32;
+        constexpr std::uint64_t kSkinBoundsOff = kSkinStateB + kSkinSlotsMax * 32;  // 0.5.208: SkinVertices.hlsl kBoundsOff
+        static_assert(kSkinBoundsOff == 8192 + 128 * 176 + 128 * 32, "SkinVertices.hlsl kBoundsOff assumes 128 slots");
+        constexpr std::uint64_t kSkinStateBytes = kSkinBoundsOff + 2 * 4096;  // + two banks of per-slot bounds (32 B per slot)
+        // 0.5.208: the soak monitor's read-back of those bounds, one ring slot per frame, with the slot assignment of that frame
+        struct SkinBounds
+        {
+            ComPtr<ID3D12Resource> rb[kRing];
+            const std::uint8_t*    mapped[kRing]{};
+            std::uint64_t          frame[kRing]{};
+            std::uint32_t          inst[kRing][128]{}, mesh[kRing][128]{};
+            float                  dist[kRing][128]{};
+            bool                   failed = false;
+        } g_skinBounds;
+        // 0.5.215: the shadow copy guard's learned boxes, per (instance, mesh): object-space min/max averaged over normal frames.
+        struct GuardBox { float mn[3]{}, mx[3]{}; std::uint32_t n = 0; std::uint64_t last = 0; };
+        std::unordered_map<std::uint64_t, GuardBox> g_guardBoxes;
+        std::uint64_t g_guardPulled = 0, g_guardFrames = 0, g_guardLastLog = 0;
         struct SkinDumpRow { std::uint32_t slot, instance, mesh, verts, tris; float dist; };
         struct SkinDump
         {
@@ -706,7 +784,7 @@ namespace rt
             // Root signature 1.1 with direct heap indexing: positions and bone weights are bindless engine buffers.
             D3D12_ROOT_PARAMETER1 p[10]{};
             p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-            p[0].Constants = { 0, 0, 9 };  // 0.5.50: + slot, 0.5.51: + frame, 0.5.53: + dump
+            p[0].Constants = { 0, 0, 16 };  // 0.5.50: + slot, 0.5.51: + frame, 0.5.53: + dump; 0.5.215: + guard box (7)
             for (UINT i = 0; i < 5; ++i) {  // t0..t3 records, t4 index pool (0.2.35)
                 p[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
                 p[1 + i].Descriptor = { i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
@@ -794,6 +872,50 @@ namespace rt
         {
             const std::uint32_t ring = static_cast<std::uint32_t>(frame % kRing);
             std::uint32_t* tbl = g_skin.tableMapped[ring];
+            soak::CpuScope cpuSkin(soak::kCpuSkin);  // 0.5.208
+            if (g_skinBounds.frame[ring] && g_skinBounds.mapped[ring] && FrameDone(g_skinBounds.frame[ring])) {  // 0.5.208: bounds of frame - kRing
+                const std::uint64_t f = g_skinBounds.frame[ring];
+                const std::uint32_t stamp = static_cast<std::uint32_t>(f + 1);
+                const std::uint8_t* bank = g_skinBounds.mapped[ring] + (stamp & 1u) * 4096;
+                for (std::uint32_t s = 0; s < 128; ++s) {
+                    if (g_skinBounds.inst[ring][s] == ~0u) continue;
+                    std::int32_t e[8];
+                    std::memcpy(e, bank + s * 32, 32);
+                    if (static_cast<std::uint32_t>(e[0]) != stamp) continue;
+                    if (e[7] == 0 && (e[1] > e[4] || e[2] > e[5] || e[3] > e[6])) continue;  // frozen (hidden body): no vertices counted
+                    const float ext[3] = { (static_cast<float>(e[4]) - e[1]) / 100.0f, (static_cast<float>(e[5]) - e[2]) / 100.0f, (static_cast<float>(e[6]) - e[3]) / 100.0f };
+                    const std::uint32_t nonFinite = static_cast<std::uint32_t>(e[7]) & 0xFFFFu, pulled = static_cast<std::uint32_t>(e[7]) >> 16;
+                    // 0.5.215: learn the copy's usual box from frames that look normal (finite, not far bigger than usual)
+                    {
+                        GuardBox& gb = g_guardBoxes[(std::uint64_t(g_skinBounds.inst[ring][s]) << 32) | g_skinBounds.mesh[ring][s]];
+                        const float size = (std::max)({ ext[0], ext[1], ext[2] });
+                        float typ = 0.0f;
+                        for (int a = 0; a < 3; ++a) typ = (std::max)(typ, gb.mx[a] - gb.mn[a]);
+                        const bool normal = nonFinite == 0 && (gb.n < 20 || size <= (std::max)(typ * 1.8f, typ + 1.5f));
+                        if (normal && e[1] <= e[4]) {
+                            const float k = gb.n == 0 ? 1.0f : (gb.n < 20 ? 0.3f : 0.05f);
+                            for (int a = 0; a < 3; ++a) {
+                                gb.mn[a] += (e[1 + a] / 100.0f - gb.mn[a]) * k;
+                                gb.mx[a] += (e[4 + a] / 100.0f - gb.mx[a]) * k;
+                            }
+                            ++gb.n;
+                        }
+                        gb.last = f;
+                        g_guardPulled += pulled;
+                        if (pulled) ++g_guardFrames;
+                    }
+                    if (soak::Enabled() && soak::GetSettings().characterSizes)
+                        soak::NoteCharacterBounds(f, g_skinBounds.inst[ring][s], g_skinBounds.mesh[ring][s], s, g_skinBounds.dist[ring][s],
+                            ext, static_cast<std::uint32_t>(e[7]));
+                }
+                g_skinBounds.frame[ring] = 0;
+                if (g_guardBoxes.size() > 8192)  // characters not seen for a minute
+                    std::erase_if(g_guardBoxes, [frame](const auto& kv) { return kv.second.last + 3600 < frame; });
+                if (frame - g_guardLastLog >= 600 && g_guardPulled) {
+                    g_guardLastLog = frame;
+                    REX::INFO("Starfield RT: [chars] shadow copy guard: {} vertices pulled back in {} copy-frames so far", g_guardPulled, g_guardFrames);
+                }
+            }
             for (auto& s : g_skin.slots) s.builtThisFrame = false;
             // 0.5.53: log the probe copy once the GPU is surely done with it
             if (g_skinDump.pendingFrame && frame >= g_skinDump.pendingFrame + kRing + 3 && g_skinDump.readback) {
@@ -914,6 +1036,7 @@ namespace rt
                 const std::uint32_t slotIdx = static_cast<std::uint32_t>(hit - g_skin.slots);
                 if (!geometry(c.mesh, *hit)) {
                     ++g_charStats.badMesh;
+                    soak::CharEvent(soak::kCharBad, c.dist);  // 0.5.205; 0.5.207: + distance
                     NoteChar(frame, std::format("instance {} (mesh {}, {:.1f} m): unusable mesh record, no shadow copy{}", c.instance, c.mesh, c.dist,
                         fresh ? "" : std::format(" (slot {} lost it)", slotIdx)));
                     hit->instance = ~0u;
@@ -922,15 +1045,18 @@ namespace rt
                 if (fresh) {
                     if (prevInst != ~0u) {
                         ++g_charStats.handovers;
+                        soak::CharEvent(soak::kCharHandover, c.dist, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
                         NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) takes over from instance {} (not near for {} frames)",
                             slotIdx, c.instance, hit->mesh, hit->vcount, c.dist, prevInst, kSkinStaleFrames));
                     } else {
                         ++g_charStats.gains;
+                        soak::CharEvent(soak::kCharGain, c.dist, c.instance, 0, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
                         NoteChar(frame, std::format("slot {}: instance {} (mesh {}, {} verts, {:.1f} m) gets a shadow copy", slotIdx, c.instance,
                             hit->mesh, hit->vcount, c.dist));
                     }
                 } else if (oldMesh != hit->mesh) {
                     ++g_charStats.meshChanges;
+                    soak::CharEvent(soak::kCharMesh, c.dist, c.instance, oldMesh, hit->mesh);  // 0.5.205; 0.5.207: + distance; 0.5.210: + who
                     NoteChar(frame, std::format("slot {}: instance {} mesh {} -> {} ({} verts, {:.1f} m)", slotIdx, c.instance, oldMesh, hit->mesh,
                         hit->vcount, c.dist));
                 }
@@ -954,6 +1080,7 @@ namespace rt
                 if (s.instance == ~0u) continue;
                 if (s.lastSeen + kSkinStaleFrames < frame) {
                     ++g_charStats.drops;
+                    soak::CharEvent(soak::kCharDrop, -1.0f);  // 0.5.205; 0.5.207
                     NoteChar(frame, std::format("slot {}: drops instance {} (mesh {}): not near for {} frames", i, s.instance, s.mesh, kSkinStaleFrames));
                     s.instance = ~0u;
                     continue;
@@ -994,6 +1121,7 @@ namespace rt
                 }
                 if (!s.vb || !s.ib || !s.blas) {
                     ++g_charStats.allocFails;
+                    soak::CharEvent(soak::kCharAlloc, -1.0f);  // 0.5.205; 0.5.207
                     NoteChar(frame, std::format("slot {}: instance {}: buffer allocation failed ({} verts), no shadow copy this frame", i, s.instance, s.vcount));
                     continue;
                 }
@@ -1009,6 +1137,7 @@ namespace rt
                 g_skin.scratchBytes = g_skin.scratch ? sz : 0;
             }
             g_charStats.maxActive = (std::max)(g_charStats.maxActive, static_cast<std::uint32_t>(active.size()));
+            soak::CharsNow(static_cast<std::uint32_t>(cands.size()), static_cast<std::uint32_t>(active.size()), slotCount, over);  // 0.5.205
             if (frame % 600 == 0) {  // 0.5.185
                 const auto& st = g_charStats;
                 if (st.gains || st.handovers || st.drops || st.meshChanges || st.badMesh || st.allocFails || st.overCapFrames)
@@ -1023,10 +1152,12 @@ namespace rt
                 std::uint32_t n = 0;
                 for (const auto& e : g_charEvents) if (now - e.at <= std::chrono::seconds(8)) ++n;
                 REX::INFO("Starfield RT: [mark] character events in the last 8 s: {} (frame {}, {} nearby, {} shadow copies)", n, frame, cands.size(), active.size());
+                soak::Line("MARK", std::format("character slot events in the last 8 s: {} (frame {}, {} nearby, {} shadow copies)", n, frame, cands.size(), active.size()));
                 for (const auto& e : g_charEvents) {
                     if (now - e.at > std::chrono::seconds(8)) continue;
                     REX::INFO("Starfield RT: [mark]   {:.1f} s ago (frame {}): {}",
                         std::chrono::duration<float>(now - e.at).count(), e.frame, e.text);
+                    soak::Line("MARK", std::format("  chars {:.1f} s ago (frame {}): {}", std::chrono::duration<float>(now - e.at).count(), e.frame, e.text));
                 }
                 for (const auto* s : active) {
                     float d = -1.0f;
@@ -1079,9 +1210,10 @@ namespace rt
             list4->SetComputeRootConstantBufferView(9, perScene);
             for (auto* s : active) {
                 const UINT slot = static_cast<UINT>(s - g_skin.slots);
-                const UINT c[9] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
-                                    static_cast<UINT>(frame + 1), dumpNow ? 1u : 0u };  // 0.5.51: frame never 0; 0.5.53: dump
-                list4->SetComputeRoot32BitConstants(0, 9, c, 0);
+                UINT c[16] = { s->instance, s->mesh, s->vcount, transformCount, s->icount, s->firstIndex, slot,
+                               static_cast<UINT>(frame + 1), dumpNow ? 1u : 0u };  // 0.5.51: frame never 0; 0.5.53: dump
+                if (g_settings.skinGuard) c[9] = 1u;  // 0.5.215; 0.5.217: the shader takes the box from the mesh's bind-pose size
+                list4->SetComputeRoot32BitConstants(0, 16, c, 0);
                 list4->SetComputeRootUnorderedAccessView(6, s->vb->GetGPUVirtualAddress());
                 list4->SetComputeRootUnorderedAccessView(7, s->ib->GetGPUVirtualAddress());
                 rt::DredMark(list4, L"SFRT Blas skin #3");
@@ -1130,6 +1262,46 @@ namespace rt
             }
             for (auto& b : bar) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
             list4->ResourceBarrier(static_cast<UINT>(bar.size()), bar.data());
+            if ((g_settings.skinGuard || (soak::Enabled() && soak::GetSettings().characterSizes)) && !g_skinBounds.failed) {  // 0.5.208; 0.5.215: + guard
+                if (!g_skinBounds.rb[ring]) {
+                    D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+                    D3D12_RESOURCE_DESC rd{};
+                    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                    rd.Width = 8192;
+                    rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+                    rd.SampleDesc.Count = 1;
+                    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                    void* m = nullptr;
+                    if (FAILED(device5->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                            IID_PPV_ARGS(&g_skinBounds.rb[ring]))) || FAILED(g_skinBounds.rb[ring]->Map(0, nullptr, &m)) || !m) {
+                        g_skinBounds.rb[ring].Reset();
+                        g_skinBounds.failed = true;
+                    } else {
+                        g_skinBounds.mapped[ring] = static_cast<const std::uint8_t*>(m);
+                    }
+                }
+                if (g_skinBounds.rb[ring]) {
+                    D3D12_RESOURCE_BARRIER sb{};
+                    sb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    sb.Transition = { g_skin.slotState.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE };
+                    list4->ResourceBarrier(1, &sb);
+                    list4->CopyBufferRegion(g_skinBounds.rb[ring].Get(), 0, g_skin.slotState.Get(), kSkinBoundsOff, 8192);
+                    std::swap(sb.Transition.StateBefore, sb.Transition.StateAfter);
+                    list4->ResourceBarrier(1, &sb);
+                    for (std::uint32_t s = 0; s < 128; ++s) g_skinBounds.inst[ring][s] = ~0u;
+                    for (const auto* s : active) {
+                        const std::uint32_t si = static_cast<std::uint32_t>(s - g_skin.slots);
+                        if (si >= 128) continue;
+                        g_skinBounds.inst[ring][si] = s->instance;
+                        g_skinBounds.mesh[ring][si] = s->mesh;
+                        float d = -1.0f;
+                        for (const auto& c : cands) if (c.instance == s->instance) { d = c.dist; break; }
+                        g_skinBounds.dist[ring][si] = d;
+                    }
+                    g_skinBounds.frame[ring] = frame;
+                }
+            }
             writeTable();
             if (frame - g_skin.lastLog >= 600) {
                 g_skin.lastLog = frame;
@@ -1187,7 +1359,7 @@ namespace rt
             D3D12_HEAP_PROPERTIES rb{ D3D12_HEAP_TYPE_READBACK };
             D3D12_RESOURCE_DESC rd{};
             rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            rd.Width = 512;  // 0.5.183: + detail-swap counts at 256
+            rd.Width = 8192;  // 0.5.183: + detail-swap counts at 256; 0.5.205: + soak journal at 512
             rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
             rd.SampleDesc.Count = 1;
             rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -1309,8 +1481,70 @@ namespace rt
                 g_tlas.playerCount = g_tlas.counterMapped[slot][2];  // 0.2.67
                 g_tlas.sizeCulled = g_tlas.counterMapped[slot][3];   // 0.5.100
                 for (int b = 0; b < 11; ++b) g_tlas.breakdown[b] = g_tlas.counterMapped[slot][5 + b];  // 0.5.101
+                {  // 0.5.227: meshes wanted near the camera with no BLAS (fast lane)
+                    const std::uint32_t* w = g_tlas.counterMapped[slot] + kWantReadback / 4;
+                    const std::uint32_t wn = (std::min)(w[0], kWantMax);
+                    if (g_wanted.size() > 4 * kWantMax) g_wanted.clear();  // not consumed (frames skipped): keep it bounded
+                    g_wanted.insert(g_wanted.end(), w + 1, w + 1 + wn);
+                }
                 g_tlas.dupMesh = g_tlas.counterMapped[slot][16];   // 0.5.102
                 g_tlas.dupPlace = g_tlas.counterMapped[slot][17];
+                if (soak::Enabled()) {  // 0.5.205: scene counts and the scene journal of frame - kRing
+                    soak::SceneStats st;
+                    st.instances = g_tlas.activeCount;
+                    st.near50 = g_tlas.breakdown[0];
+                    st.mid200 = g_tlas.breakdown[1];
+                    st.sizeCulled = g_tlas.sizeCulled;
+                    st.glass = g_tlas.glassCount;
+                    st.characters = g_tlas.breakdown[10];
+                    if (frame % 60 == 0) {
+                        std::uint64_t live = 0;
+                        for (const auto& e : g_entries) live += e.built;
+                        g_tlas.blasLive = live;
+                    }
+                    st.blasLive = g_tlas.blasLive;
+                    st.blasBytes = g_totalBytes;
+                    st.blasBuiltTotal = g_built;
+                    st.blasFailedTotal = g_failed;
+                    st.blasQueued = g_queue.size();
+                    soak::NoteScene(st);
+                    if (g_tlas.journal[slot]) {
+                        const std::uint32_t* j = g_tlas.counterMapped[slot] + 128;
+                        const std::uint32_t n = kJournalMax;  // 0.5.210: fixed slots; empty ones have kind 0 (skipped below)
+                        static std::uint32_t s_headerLogs = 0;  // 0.5.208: the 0.5.207 runs listed no entries though the totals counted
+                        if ((j[1] | j[2] | j[3] | j[4] | j[5]) && s_headerLogs < 3 && false) {  // 0.5.210: off (the list no longer uses a count)
+                            ++s_headerLogs;
+                            soak::Line("DEBUG", std::format("journal header of frame {}: word 0 {}, joined {}, left {}, mesh {}, mask {}, group {}, word 6 {:#x}, listed (word 7) {}; "
+                                "first entry {} {} {:#x} {} {} {:#x} {:#x}", frame - kRing, j[0], j[1], j[2], j[3], j[4], j[5], j[6], j[7],
+                                j[8], j[9], j[10], j[11], j[12], j[13], j[14]));
+                        }
+                        std::uint32_t totals[soak::kChangeKinds]{};
+                        for (std::uint32_t k = 1; k < soak::kChangeKinds; ++k) totals[k] = j[k];
+                        std::vector<soak::Change> changes;
+                        changes.reserve(n);
+                        for (std::uint32_t i = 0; i < n; ++i) {
+                            const std::uint32_t* e = j + 8 + i * 12;
+                            if (e[1] == 0 || e[1] >= soak::kChangeKinds) continue;  // empty slot
+                            soak::Change& c = changes.emplace_back();
+                            c.record = e[0];
+                            c.kind = e[1];
+                            c.family = e[2] & 0x1F;
+                            c.material = (e[2] >> 13) & 0x7FFF;
+                            c.oldMesh = e[3];
+                            c.newMesh = e[4];
+                            c.oldMask = e[5] & 0xFF;
+                            c.oldGroup = (e[5] >> 8) & 0xFF;
+                            c.prevWhy = (e[5] >> 16) & 0xFF;
+                            c.newMask = e[6] & 0xFF;
+                            c.newGroup = (e[6] >> 8) & 0xFF;
+                            c.why = (e[6] >> 16) & 0xFF;
+                            std::memcpy(&c.dist, &e[7], 4);
+                            std::memcpy(&c.radius, &e[8], 4);
+                            std::memcpy(c.rel, &e[9], 12);
+                        }
+                        soak::NoteChanges(frame - kRing, changes.data(), static_cast<std::uint32_t>(changes.size()), totals);
+                    }
+                }
                 // 0.5.171 diagnostic (RT03): per-frame scene counts once RT is live, whenever they change (300 lines at
                 // most), tagged with the frame they were counted in, to line up with the [mask] samples.
                 // 0.5.172: the watched record (the probe's last sun blocker), logged on every change, 400 lines at most.
@@ -1375,11 +1609,13 @@ namespace rt
             // that can't be allocated switches the census off; it never stops the TLAS.
             const bool diag = VerboseLog();
             static bool s_lodPrevFailed = false;  // 0.5.204: one attempt only
-            if (diag && !g_tlas.lodPrev && !s_lodPrevFailed) {  // 0.5.183: detail-swap census, 8 B per record for the first 2^19 records
+            const bool journal = soak::Enabled();  // 0.5.205: soak monitor scene journal (AlphaTest bit 5)
+            const bool hold = g_settings.holdScene;  // 0.5.216: scene hold and sticky kind (AlphaTest bit 6)
+            if ((diag || journal || hold) && !g_tlas.lodPrev && !s_lodPrevFailed) {  // 0.5.183: census; 0.5.205: + journal; 0.5.216: 32 B per record, + hold
                 D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC bd{};
                 bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-                bd.Width = (std::uint64_t(1) << 19) * 8;
+                bd.Width = (std::uint64_t(1) << 19) * 32;  // 0.5.216: 32 B per record (16 MB)
                 bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
                 bd.SampleDesc.Count = 1;
                 bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -1388,7 +1624,7 @@ namespace rt
                         IID_PPV_ARGS(&g_tlas.lodPrev)))) {
                     g_tlas.lodPrev.Reset();  // 0.5.201: diag stays on for hashing; the census bit is cleared below
                     s_lodPrevFailed = true;  // 0.5.204 (re-audit): no retry every frame
-                    REX::WARN("Starfield RT: detail-swap census buffer (4 MB) could not be created; census off");
+                    REX::WARN("Starfield RT: per-object state buffer (16 MB) could not be created; scene hold, census and soak journal off");
                 } else {
                     g_tlas.lodPrev->SetName(L"StarfieldRT detail-swap census");  // 0.5.204: was called on the null pointer after a failure
                 }
@@ -1426,7 +1662,7 @@ namespace rt
             const float cull = perScene ? static_cast<float>((std::max)(g_settings.tlasCullDistance, 0)) : 0.0f;
             UINT consts[16]{ instances, records, static_cast<UINT>(lods.sizeBytes / 20), meshCount, 0, materialCount,
                 (g_settings.alphaTest ? 1u : 0u) | (g_settings.glassSeparate ? 2u : 0u) | (RigidLod1() ? 4u : 0u) |
-                    (diag && g_tlas.lodPrev ? 8u : 0u), vegCount, 0u, limit, 0u, 0u,
+                    (diag && g_tlas.lodPrev ? 8u : 0u) | (journal && g_tlas.lodPrev ? 32u : 0u) | (hold && g_tlas.lodPrev ? 64u : 0u), vegCount, 0u, limit, 0u, 0u,
                 skinOn ? (std::min)(static_cast<UINT>((std::max)(g_settings.skinSlots, 0)), static_cast<UINT>(kSkinSlotsMax)) : 0u };
             std::memcpy(&consts[10], &cull, 4);
             const float skinRadius = skinOn ? g_settings.skinRadius : 0.0f;
@@ -1496,6 +1732,10 @@ namespace rt
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 64, g_tlas.counter.Get(), 4088, 8);  // 0.5.102 duplicates
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 128, g_tlas.counter.Get(), 3200, 64);  // 0.5.172 watched record
             list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 256, g_tlas.counter.Get(), 3264, 192);  // 0.5.183 detail swaps
+            list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), kWantReadback, g_tlas.counter.Get(), kWantOff, 4 + kWantMax * 4);  // 0.5.227
+            g_tlas.journal[slot] = journal && g_tlas.lodPrev;
+            if (g_tlas.journal[slot])
+                list4->CopyBufferRegion(g_tlas.counterReadback[slot].Get(), 512, g_tlas.counter.Get(), kJournalOff, kJournalBytes);  // 0.5.205
             if (g_nearDumpFrame && frame >= g_nearDumpFrame + kRing + 3 && g_nearDumpReadback) {  // 0.5.66
                 g_nearDumpFrame = 0;
                 void* m = nullptr;
@@ -1581,6 +1821,8 @@ namespace rt
         std::atomic<const volatile std::uint32_t*> g_marks{ nullptr };  // 0.5.204: atomic (read outside g_markLock)
         std::atomic<bool>            g_markOff{ false };                // 0.5.204: markers unsupported or failed
         std::atomic<std::uint32_t>   g_markStuckLogs{ 0 };
+        std::atomic<std::uint64_t>   g_markWaitFrom[kMarkSlots]{};  // 0.5.211: newest recorded frame when the GPU last made progress on the slot
+        std::atomic<std::uint64_t>   g_markSeen[kMarkSlots]{};      // 0.5.211: the GPU value then
         std::atomic<std::uint64_t>   g_markRec[kMarkSlots]{};  // newest frame recorded per slot (CPU side)
         std::atomic<std::uint64_t>   g_markWaits{ 0 };
         constexpr std::uint64_t      kMarkStuck = 300;  // a slot this far behind (a list never executed) stops counting
@@ -1628,6 +1870,18 @@ namespace rt
         const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
         l2->WriteBufferImmediate(1, &p, &mode);
         std::uint64_t prev = g_markRec[slot].load();
+        // 0.5.211: if the GPU had finished everything recorded for this slot (or nothing was recorded yet), the wait for this
+        // record starts now. Before, after a pause (a load: no pass recorded for 800 frames) the first new record was
+        // 800 frames ahead of the GPU value and was judged "never executed" at once, so buffers could be freed while the GPU
+        // could still be using them, for the first few frames after every load.
+        if (const volatile std::uint32_t* marks = g_marks.load()) {
+            std::uint64_t gpu = prev ? ((prev & ~0xFFFFFFFFull) | marks[slot]) : 0;
+            if (prev && gpu > prev) gpu -= 0x100000000ull;
+            if (!prev || gpu >= prev) {
+                g_markWaitFrom[slot] = frame;
+                g_markSeen[slot] = gpu;
+            }
+        }
         while (frame > prev && !g_markRec[slot].compare_exchange_weak(prev, frame)) {}
     }
 
@@ -1651,7 +1905,15 @@ namespace rt
             std::uint64_t gpu = (rec & ~0xFFFFFFFFull) | marks[s];
             if (gpu > rec) gpu -= 0x100000000ull;
             if (gpu >= rec) continue;  // all done
-            if (rec - gpu >= kMarkStuck) {
+            // 0.5.211: stuck only when the GPU value hasn't moved while 300+ newer frames were recorded (a list never executed),
+            // not merely when it is far behind the newest record (the first record after a long pause)
+            std::uint64_t latest = 0;
+            for (const auto& r : g_markRec) latest = (std::max)(latest, r.load());
+            if (g_markSeen[s].load() != gpu) {
+                g_markSeen[s] = gpu;
+                g_markWaitFrom[s] = latest;
+            }
+            if (latest - g_markWaitFrom[s].load() >= kMarkStuck) {
                 // A pass whose marker is 300+ frames behind: a command list the game never executed (dropped). Waiting on it
                 // would stop RT for good, so it no longer counts. Logged, since it is also the one case without proof.
                 if (g_markStuckLogs.fetch_add(1) < 10)
@@ -1742,10 +2004,12 @@ namespace rt
         // 0.5.203 (audit H1): this frame reuses the ring slots of frame - kRing (TLAS address upload, counter read-back, skin
         // table and candidates). Only once the GPU has finished that frame; otherwise skip the build (last frame's TLAS stays).
         if (frame >= kRing && !FrameDone(frame - kRing)) {
+            soak::Count(soak::kGpuSkip);  // 0.5.205
             static std::uint64_t s_waitLog = 0;
             if (frame - s_waitLog >= 600) {
                 s_waitLog = frame;
                 REX::INFO("Starfield RT: [gpu] frame {}: the GPU hasn't finished frame {} yet: scene build skipped this frame", frame, frame - kRing);
+                soak::Event("GPU", std::format("frame {}: the GPU hasn't finished frame {} yet: scene build skipped (logged once per 600 frames)", frame, frame - kRing));
             }
             return false;
         }
@@ -1761,6 +2025,7 @@ namespace rt
             g_lastMeshVa = meshes.gpuva;
             g_lastMeshSize = meshes.sizeBytes;
         }
+        CheckWanted(meshes, table, frame);  // 0.5.227
 
         // 0.5.111: scene table dump for an unknown material family (requested by the crosshair probe).
         if (const std::uint32_t req = g_tableDumpReq.exchange(0); req & 0x80000000u) {
@@ -1859,6 +2124,7 @@ namespace rt
         }
         timer::Stamp(list4.Get(), timer::kAfterBlas);
         if (g_settings.tlasEnabled) {
+            soak::CpuScope cpuTlas(soak::kCpuTlas);  // 0.5.208
             recorded |= BuildTlas(device5.Get(), list4.Get(), table, meshes, perScene, frame);
         }
         timer::Stamp(list4.Get(), timer::kAfterTlas);
@@ -1868,9 +2134,9 @@ namespace rt
             std::size_t live = 0;
             for (const auto& e : g_entries) live += e.built;
             REX::INFO("Starfield RT: BLAS: {} live ({:.1f} MB), {} built total, {} queued, {} failed, {} skipped, {} stale, "
-                      "{} out of bounds, scratch {:.1f} MB, mesh table {} slots",
+                      "{} out of bounds, scratch {:.1f} MB, mesh table {} slots, {} fast-laned (wanted near the camera)",
                 live, g_totalBytes / 1048576.0, g_built, g_queue.size(), g_failed, g_skipped, g_stale, g_outOfBounds,
-                g_scratchSize / 1048576.0, meshes.sizeBytes / kMeshStride);
+                g_scratchSize / 1048576.0, meshes.sizeBytes / kMeshStride, g_wantedQueued);
             REX::INFO("Starfield RT: BLAS pool: {} pages, {:.0f} MB reserved, {:.1f} MB in use; {} in-place replacements, {} slot reuses",
                 g_pages.size(), g_pageBytes / 1048576.0, g_totalBytes / 1048576.0, g_replacements, g_slotReuse);
             REX::INFO("Starfield RT: meshes: {} in use: {} with positions in the pool, {} in separate buffers ({}), {} skinned, {} over 65536 vertices; {} settling; {} streamed-buffer builds held",

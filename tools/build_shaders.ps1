@@ -22,7 +22,8 @@ $jobs = @(
     @("cs_6_6", "DlCull",       "g_RtDlCullCS",          "RtDlCullCS",          "RtReflectDebug"),
     @("cs_6_6", "DlShade",      "g_RtDlShadeCS",         "RtDlShadeCS",         "RtReflectDebug"),
     @("cs_6_6", "LightCopy",    "g_RtLightCopyCS",       "RtLightCopyCS",       "RtReflectDebug"),
-    @("cs_6_6", "RrGuides",     "g_RtRrGuidesCS",        "RtRrGuidesCS",        "RtReflectDebug")
+    @("cs_6_6", "RrGuides",     "g_RtRrGuidesCS",        "RtRrGuidesCS",        "RtReflectDebug"),
+    @("cs_6_6", "main",         "g_SoakThumbCS",         "SoakThumbCS",         "SoakThumb")
 )
 $failed = 0
 foreach ($j in $jobs) {

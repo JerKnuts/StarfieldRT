@@ -9,6 +9,7 @@
 #include "generated/RtSunShadowCS.h"
 #include "generated/RtSunDenoiseCS.h"
 #include "GpuTimer.h"
+#include "Soak.h"  // 0.5.205
 
 #include <algorithm>
 #include <cmath>
@@ -131,6 +132,7 @@ namespace rt
         bool                        g_probeReady = false;
         std::atomic<bool>           g_probeRequested{ false };
         std::uint64_t               g_probePendingFrame = 0;  // 0 = nothing in flight
+        soak::ProbeRequest          g_probeReq{};             // 0.5.205: what the probe in flight is for (user key or the soak monitor)
 
         ComPtr<ID3D12Resource> MakeBuffer(ID3D12Device* device, D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state)
         {
@@ -378,8 +380,11 @@ namespace rt
             void* p = nullptr;
             const D3D12_RANGE range{ 0, kProbeBytes };
             if (SUCCEEDED(g_probeReadback->Map(0, &range, &p)) && p) {
-                LogProbe(static_cast<const std::uint8_t*>(p));
-                LogProbeGrid(static_cast<const std::uint8_t*>(p));
+                if (g_probeReq.kind == soak::kProbeUser) {
+                    LogProbe(static_cast<const std::uint8_t*>(p));
+                    LogProbeGrid(static_cast<const std::uint8_t*>(p));
+                }
+                soak::OnProbeResult(g_probeReq, static_cast<const std::uint8_t*>(p), kSampleBytes, kGridX, kGridY);  // 0.5.205
                 const D3D12_RANGE none{ 0, 0 };
                 g_probeReadback->Unmap(0, &none);
             }
@@ -387,15 +392,25 @@ namespace rt
 
         void RecordProbe(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
         {
-            if (!g_probeRequested.exchange(false)) return;
+            // 0.5.205: the user's key first, then the soak monitor's requests (pops, sweeps, marks); one probe in flight at a time
+            // (a user request now waits for the one in flight instead of being dropped).
+            if (!g_probeRequested.load() && !soak::Enabled()) return;
+            if (g_probePendingFrame) return;
             if (!in.instances || !in.lods || !in.meshes) {
-                REX::WARN("Starfield RT: probe skipped: scene record buffers not resolved this frame");
+                if (g_probeRequested.exchange(false))
+                    REX::WARN("Starfield RT: probe skipped: scene record buffers not resolved this frame");
                 return;
             }
             std::call_once(g_probeOnce, [device] { g_probeReady = CreateProbe(device); });
-            if (!g_probeReady || g_probePendingFrame) return;
+            if (!g_probeReady) return;
+            soak::ProbeRequest req{};
+            if (g_probeRequested.exchange(false)) req = { 0.5f, 0.5f, soak::kProbeUser, 0 };
+            else if (!soak::TakeProbeRequest(req)) return;
+            g_probeReq = req;
+            const UINT px = (std::min)(static_cast<UINT>(std::clamp(req.u, 0.0f, 1.0f) * in.width), in.width ? in.width - 1 : 0u);
+            const UINT py = (std::min)(static_cast<UINT>(std::clamp(req.v, 0.0f, 1.0f) * in.height), in.height ? in.height - 1 : 0u);
             struct { UINT w, h, px, py; float biasBase, biasPerUnit; UINT gridX, gridY, materials, vegMaterials, params, pad; } c{
-                in.width, in.height, in.width / 2, in.height / 2, g_settings.biasBase, g_settings.biasPerUnit, kGridX, kGridY,
+                in.width, in.height, px, py, g_settings.biasBase, g_settings.biasPerUnit, kGridX, kGridY,
                 in.materials && in.indexPool ? in.materialCount : 0u, in.vegMaterials && in.indexPool ? in.vegMaterialCount : 0u,
                 in.alphaParams ? in.alphaParamsCount : 0u, RigidLod1() ? 1u : 0u };  // 0.5.184: ProbeFlags
             list->SetComputeRootSignature(g_probeSig.Get());
@@ -424,7 +439,7 @@ namespace rt
             b.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             list->ResourceBarrier(1, &b);
             g_probePendingFrame = in.frame;
-            REX::INFO("Starfield RT: probe recorded (frame {}), result in ~5 frames", in.frame);
+            if (req.kind == soak::kProbeUser) REX::INFO("Starfield RT: probe recorded (frame {}), result in ~5 frames", in.frame);
         }
     }
 
@@ -463,6 +478,8 @@ namespace rt
     int CurrentSunMode() { return g_liveMode.load() < 0 ? g_settings.mode : g_liveMode.load(); }
 
     void SetSunShadowsLive(int mode) { g_liveMode = mode; }  // 0.5.28
+
+    bool DepthOriginOn() { return g_depthOrigin.load(); }  // 0.5.206
 
     bool ToggleDepthOrigin()  // 0.5.177
     {
@@ -615,6 +632,103 @@ namespace rt
             REX::INFO("Starfield RT: [mask] first copy recorded at frame {} ({}x{}, format {})", in.frame, td.Width, td.Height, static_cast<int>(td.Format));
     }
 
+    // 0.5.205: soak monitor: the RT sun mask is copied every frame into a read-back ring and, once the GPU has finished that
+    // frame, reduced to the 48 x 27 tile grid the pop/flicker watcher reads (lit fraction 0..255 per tile).
+    struct SoakMaskSlot
+    {
+        ComPtr<ID3D12Resource> buf;
+        std::uint64_t          frame = ~0ull;
+        UINT                   w = 0, h = 0;
+        UINT64                 rowPitch = 0;
+    };
+    SoakMaskSlot g_soakMask[8];
+
+    void CollectSoakMasks(std::uint64_t frame)
+    {
+        for (;;) {
+            SoakMaskSlot* next = nullptr;
+            for (auto& s : g_soakMask)
+                if (s.frame != ~0ull && (!next || s.frame < next->frame)) next = &s;
+            if (!next || frame < next->frame + 3 || !FrameDone(next->frame)) return;
+            void* base = nullptr;
+            const D3D12_RANGE rr{ 0, static_cast<SIZE_T>(next->buf->GetDesc().Width) };
+            if (SUCCEEDED(next->buf->Map(0, &rr, &base)) && base) {
+                const auto* px = static_cast<const std::uint8_t*>(base);
+                // 0.5.208: a 192 x 108 grid (4 x 4 cells per watcher tile) so the watcher can line frames up for camera turns
+                soak::CpuScope cpu(soak::kCpuSoak);
+                static std::uint8_t fine[soak::kFineW * soak::kFineH];
+                for (int fy = 0; fy < soak::kFineH; ++fy)
+                    for (int fx = 0; fx < soak::kFineW; ++fx) {
+                        const UINT x0 = next->w * fx / soak::kFineW, x1 = (std::max)(next->w * (fx + 1) / soak::kFineW, x0 + 1);
+                        const UINT y0 = next->h * fy / soak::kFineH, y1 = (std::max)(next->h * (fy + 1) / soak::kFineH, y0 + 1);
+                        std::uint32_t sum = 0, n = 0;
+                        for (UINT y = y0; y < y1; y += 3)
+                            for (UINT x = x0; x < x1; x += 3) {
+                                sum += px[y * next->rowPitch + x];
+                                ++n;
+                            }
+                        fine[fy * soak::kFineW + fx] = static_cast<std::uint8_t>(n ? sum / n : 255u);
+                    }
+                const D3D12_RANGE nw{ 0, 0 };
+                next->buf->Unmap(0, &nw);
+                soak::NoteShadowFine(next->frame, fine);
+            }
+            next->frame = ~0ull;
+        }
+    }
+
+    void SoakMask(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
+    {
+        CollectSoakMasks(in.frame);
+        BufferView v{};
+        if (!LookupGpuTableAny(in.blurTable, 2, v) || !v.texture) return;
+        ID3D12Resource* tex = v.texture;
+        const D3D12_RESOURCE_DESC td = tex->GetDesc();
+        if (td.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || td.Format < DXGI_FORMAT_R8_TYPELESS || td.Format > DXGI_FORMAT_R8_SINT) return;
+        SoakMaskSlot* slot = nullptr;
+        for (auto& s : g_soakMask) if (s.frame == ~0ull) { slot = &s; break; }
+        if (!slot) return;  // the GPU is far behind: this frame is skipped (the watcher starts over after a gap)
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+        UINT64 total = 0;
+        device->GetCopyableFootprints(&td, 0, 1, 0, &fp, nullptr, nullptr, &total);
+        if (!slot->buf || slot->buf->GetDesc().Width < total) {
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = total;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            slot->buf.Reset();
+            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&slot->buf)))) {
+                slot->buf.Reset();
+                return;
+            }
+            slot->buf->SetName(L"StarfieldRT soak mask read-back");
+        }
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = tex;
+        b.Transition.Subresource = 0;
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        list->ResourceBarrier(1, &b);
+        D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+        src.pResource = tex;
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        dst.pResource = slot->buf.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = fp;
+        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        list->ResourceBarrier(1, &b);
+        slot->frame = in.frame;
+        slot->w = static_cast<UINT>(td.Width);
+        slot->h = td.Height;
+        slot->rowPitch = fp.Footprint.RowPitch;
+    }
+
     const char* RecordSunShadows(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
     {
         PollProbe(in.frame);
@@ -739,6 +853,7 @@ namespace rt
         timer::Stamp(list, timer::kAfterFilter);
         RecordProbe(device, list, in);
         if (VerboseLog()) SampleMask(device, list, in);  // 0.5.165 diagnostic (0.5.174: verbose log only)
+        if (soak::Enabled()) SoakMask(device, list, in);  // 0.5.205
         return "applied";
     }
 }

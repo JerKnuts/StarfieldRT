@@ -2,6 +2,342 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.5.242 - 2026-12-01
+
+Character shadows start at the feet.
+
+- **0.5.241 result:** no gun flashes.
+- **Character and NPC sun shadows started a few inches away from the feet (your screenshot):** two rules in the sun shadow pass cut that strip out. The sun ray starts 10 cm toward the sun from each ground pixel (to keep surfaces from shadowing themselves), and it ignores characters within 20 cm of its start (so a character doesn't speckle its own body with its own shadow). Right next to a shoe, both apply. Now, for every pixel that isn't itself part of a character, a short extra ray (1 m) from the exact ground point checks for characters only: the shadow reaches the feet again. Pixels on a character keep the old rules, so bodies don't get speckled.
+- Check in game: NPCs and your companion in sunlight: the shadow should touch the shoes. Watch for dark speckles on characters' own bodies or clothes (it shouldn't happen) and for the cost (sun pass time in the overlay).
+
+## 0.5.241 - 2026-12-01
+
+The first-person gun no longer pops into shadows and reflections.
+
+- **From the Va'ruun'kai soak runs (22:33, 22:41):** the first-person gun's parts (rigid records right next to the player's own) are kept out of shadows and reflections while they are within 1.5 m of the camera. In animations (sprint, reload, holster) parts swung out to 1.7-1.9 m, lost that tag and for a moment cast shadows and showed in reflections from where our copy of the gun sits; the journal logged "hit group 0 -> 1" and back next to pops, 10-12 times a run. The radius is now 3 m. It still needs one of the player's own copies standing at the camera, so third person (camera metres behind) is unaffected.
+- Also checked, nothing to fix: the huge pop counts in these runs come from walking and turning outdoors among plants at Va'ruun'kai (bursts of 100-250 a second while moving); most aren't tied to a scene change. Water reflections stay on (parked).
+- Check in game: first person, sprint / reload / holster near a wall or a glossy floor: no gun-shaped shadow or reflection flashing.
+
+## 0.5.240 - 2026-12-01
+
+RT water reflections actually run now.
+
+- **0.5.236-0.5.239 did nothing on the water** (RT on and off looked the same): the water is found with a camera ray against the water surfaces, traced up to the depth buffer. But the game's Water pass writes the water surface into the depth buffer, so the ray stopped just short of the water every time and never found it. It now reaches just past the depth.
+- **Survey result:** the game's water material uses three 1024x1024 texture arrays with 5 layers (one per wave scale): two single-channel (heights) and one two-channel signed (R8G8_SNORM: the wave normals). The next step is to sample that one so the RT reflection follows the game's waves; its mapping onto the water still has to be found.
+- Check in game: the lake with RT on vs off (F8): the shore, structures and your companion reflected, rippling. Watch the waterline for reflection painted onto the bank.
+
+## 0.5.239 - 2026-12-01
+
+Stronger RT water reflections (companions and the shore show up); water in the crosshair probe.
+
+- **Companion not reflected in the water (0.5.237):** the RT water reflection used real water's reflectivity (2-5% when looking down at it, strong only at grazing angles). The game draws its water far more reflective, so the RT part, with the companion in it, was too faint to see under the game's own (cubemap) reflection. The reflection weight now starts at `[RT] fRTWaterReflectivity=0.35` and still rises to full at grazing angles.
+- **Probe:** the crosshair ring (Numpad . with the glass/water pass on) now records water pixels as stage "WATER": the water tile, its distance, what the reflection ray hit, the weight and the reflected brightness.
+- Check in game: the companion at the water's edge reflected; nothing too bright or milky. If the water looks too mirror-like, lower `fRTWaterReflectivity` (0.2); if the reflection is still faint, raise it (0.5). Probe (Numpad .) at a spot where something should be reflected and isn't.
+
+## 0.5.238 - 2026-12-01
+
+Water survey, second try (diagnostic only).
+
+- **0.5.237 run:** the survey's 160 lines all went to WaterMV (the water's motion-vector pass for DLSS), not the pass that draws the water. Now only the Water pass is surveyed, textures and constant buffers only, up to 300 lines.
+- **Characters in the water:** NPCs use the same RT scene as floor reflections and should already show in the water. Your own character only in third person: in first person the game doesn't animate the body (only arms and gun), so it is left out of all RT reflections (it would show in a T-pose).
+- Check in game: a short visit to the lake, then send the log. Also: are NPCs at the water's edge reflected?
+
+## 0.5.237 - 2026-12-01
+
+RT water reflections: ripples; survey of the game's water inputs.
+
+- **0.5.236 run:** clean (the thin-glass pass that now also does water: 0.42 ms GPU).
+- **Ripples:** the RT reflection on water is no longer a flat mirror. Four small directional waves (0.6 to 6 m long) move across the surface and bend the reflection; `[RT] fRTWaterWaves=0.15` (0 = flat, 0.3 = choppy). They don't follow the game's own waves yet.
+- **Survey for the real waves:** the log now lists, once, every texture, buffer and constant buffer the game's water passes bind ("[water-survey]"), to find the game's wave normal / displacement textures so the RT reflection can follow the game's own waves.
+- Check in game: the lake with RT on: the reflected shore should waver gently instead of sitting still like a mirror. Then send the log.
+
+## 0.5.236 - 2026-12-01
+
+RT water reflections (prototype).
+
+- **0.5.235 result:** water steady and normal with RT on; grate shadows right at 0.012.
+- **New: lakes and seas reflect the real scene.** The game draws water in its own pass after the lighting, so the RT reflections never covered it; its reflection came only from the game's pre-baked cubemaps. The thin-glass pass (which runs after the water is drawn) now also finds water: a camera ray against the water surfaces only (they get their own ray mask, 0x40), then a reflection ray off the water with water's Fresnel (2% head-on, rising toward grazing angles), slightly roughened and blurred, shaded like glass reflections (last frame's image where the reflected spot was on screen). The game's own water colour is dimmed by the same Fresnel x `fRTWaterReplace` so the two reflections don't double. Where the reflection ray reaches the sky, the game's own sky reflection is kept.
+- **Not yet:** the game's wave normals (the RT reflection uses the flat water surface; the waves remain in the game's shading underneath); glass in front of water; water when thin-glass reflections (Numpad 4) are off.
+- Settings in `[RT]`: `bRTWaterReflections=1`, `fRTWaterStrength=1.0`, `fRTWaterRoughness=0.08`, `fRTWaterReplace=0.6`.
+- Check in game: the lake with RT on and off (F8): shore, rocks and structures reflected in the water at shallow viewing angles; nothing doubled or too bright; no seams at the shoreline. If it looks right, this becomes 0.6.0.
+
+## 0.5.235 - 2026-12-01
+
+Steady water; grate shadows between sharp and soft.
+
+- **Water flicker:** switching the glass cubemap swap off (Numpad 8) stopped it. The new slot log shows the water reads its cubemaps from its own tables (slots +10 and +11: the reflection-probe arrays), always real when it binds them, and no glass swap ever wrote to those slots; how the glass swap disturbs the water is still unknown. The glass swap now pauses while water is on screen (the game's Water pass ran within the last 2 s). Glass seen while water is on screen may show the game's own cubemap reflection on top of the RT one.
+- **Grate shadows:** `fRTLampGrateSoftness` 0.04 -> 0.012. A grate 0.4 m under its lamp blurs about 4x the setting on a wall 2 m away: 0.04 gave ~16 cm (more than the grid spacing), 0.012 gives ~5 cm.
+- Check in game: the lake (no flicker); the grate room (soft but clear grid). If you change the grate value yourself, it's in StarfieldRT.ini under [RT].
+
+## 0.5.234 - 2026-12-01
+
+Slightly softer grate shadows; diagnostics for the water flicker.
+
+- **0.5.233 result:** the water comes back with RT on, but flickers. The log shows the plugin putting the water's cubemap back in a different table and slot each time: the water's tables move from frame to frame, so the glass cubemap swap and the water fix probably race for the same slot. The log now lists every cubemap slot the water reads (and whether it holds our black cube) and the exact slot of every glass swap, to pin it down.
+- **Grate shadows a bit softer:** grates, fences, leaves and cutouts now get their own small lamp size for shadows, `[RT] fRTLampGrateSoftness=0.04` (metres; 0 = razor sharp). Normal lamp shadows keep `fRTLampSoftness`.
+- Check in game: the grate room (softer edges, still a clear grid). At the lake: a few seconds with RT on, and press Numpad 8 once to see whether the flicker stops (it switches the glass swap off).
+
+## 0.5.233 - 2026-12-01
+
+Water keeps its reflections with RT on.
+
+- **The cause, found with the one-by-one test (Ctrl+Numpad ., then each key):** two things each turned the water black, so switching off just one never helped. (1) Numpad 0 (RT reflections on) switches on the blanking of the game's reflection probes; (2) Numpad 8 (on by default) swaps the cubemap the game uses for reflections on glass to black, writing straight into the descriptor table it reads it from. The water reads its reflection cubemap from the same place (table +7), and that table is shared with the glass.
+- **Fix:** every descriptor table a water pass binds is remembered. Those tables are left out of the glass swap and of the probe blanking, and a cubemap already blackened in them is put back (the log says "[water] gave the water its cubemap back"). Glass drawn with a table the water also uses will show the game's own cubemap reflection again on top of the RT one; everything else is unchanged.
+- **Confirmed in 0.5.232:** grate shadows work.
+- Check in game: the lake with RT on: waves, sky and shore reflections like with F8. Glass elsewhere (Neon, Jemison): no doubled reflections.
+
+## 0.5.232 - 2026-12-01
+
+Grate shadows up to the ceiling; a likely GPU-hang cause in grate rooms capped.
+
+- **0.5.231 result:** the grid's shadow now shows on the lower wall, but stops partway up. Near the ceiling the light crosses the grate further from the lamp, in the part of the shadow ray that is soft (25 cm lamp disc), so the grid blurred away there.
+- **Fix:** for RT lamps on screen, alpha-tested surfaces (grates, fences, leaves, cutouts) and characters now block along the whole way to the lamp with a ray aimed at the lamp's centre: sharp shadows, like the game's. Solid objects keep the soft shadows (that ray now skips alpha-tested surfaces).
+- **PC lock-up / GPU hang (21:43, also 21:31) in the grate room:** both hangs happened in that room since 0.5.229. The near-lamp check searched for the nearest grate hit, alpha testing every grate layer it crossed, for up to 8 lamps per pixel. It now stops at the first solid grate sample and tests at most 16 candidates. This is the likely cause but not proven; the 21:01 hang on a load (0.5.227) happened before this code existed.
+- Check in game: the grate room: grid shadow from the floor up to the ceiling; no hang. Watch the lamps time in the overlay.
+
+## 0.5.231 - 2026-12-01
+
+Sharp grate shadows from RT lamps; Numpad 0 no longer crashes.
+
+- **Grates (your three probes at 21:30):** the 0.5.229 check works: for one lamp lighting the wall, its near-lamp stretch was "BLOCKED by an alpha-tested surface". But RT lamp shadows are soft (`fRTLampSoftness=0.25`: each frame the shadow ray aims at a random point on a 25 cm disc around the lamp). The grate is only ~0.4 m below its lamp, so on a wall 2 m away its shadow was spread over about a metre, and a 10 cm grid averaged out to even light. The near-lamp stretch is now traced toward the lamp's centre, so a grate or fence right at a lamp throws a sharp shadow like the game's. Shadows of things further from the lamp stay soft.
+- **Crash on Numpad 0 (GPU hang):** with RT reflections on, Numpad 0 stepped into the reflection debug views (world normal first), and that view hung the GPU within 2 frames. Numpad 0 now just switches between RT reflections and the game's; the debug views need `[Debug] bReflectionDebugViews=1` (not fixed yet: don't use them).
+- Check in game: the grate room: the grid's shadow on the walls. At the lake: Numpad 0, 1, 2, 3 one at a time (press again to undo) and say which one brings the water back.
+
+## 0.5.230 - 2026-12-01
+
+Diagnostics for the two open problems (no behaviour change).
+
+- **0.5.229 result:** the water is still black and the grates still cast no RT lamp shadow.
+- **Water:** the water passes do read the game's reflection probes (106 views kept while a water pass ran), and keeping them changed nothing, so the probes aren't the cause. The pixels under the water are G-buffer type 11 (seen only at this lake so far), and the plugin's reflections and GI do run on them. Next step is a hotkey test in game to see which RT effect darkens the water.
+- **Grates:** the lamp probe (Numpad . with RT on) now also reports the near-lamp stretch added in 0.5.229 for each lamp: its length and whether an alpha-tested surface blocks it, or that there is none (when the shadow ray already reaches that far). One probe at a grate-lit wall shows which lamps light it, whether the game shadows them, and what our shadow rays hit.
+
+## 0.5.229 - 2026-12-01
+
+Grates and fences near a lamp cast their lamp shadows again; a second try at the water.
+
+- **No shadows from grating with RT lamps (Va'ruun'kai interior, your probes at 21:19):** with RT off, lamps above a grate ceiling throw the grid's shadow across the walls; with RT on the walls were lit evenly. The grate is alpha-tested (its holes are in the texture, materials 1067 and 858), and it sits close under the lamps. Since 0.5.42 the RT lamp shadow ray ignores the last 30% of the way to the lamp, because solid trim around fixtures blocked lamps the game doesn't (shadow maps lose occluders that close to the light). That stretch is now traced as well, for alpha-tested surfaces only: grates, fences, leaves and cutouts near a lamp cast their shadow; solid trim still doesn't.
+- **Water still flat on 0.5.228:** the Water pass hook ran ("[G1] Water executes") but changed nothing. Now every water pass (WaterPrepare, WaterMV, WaterRenderGraph, Water) keeps the game's reflection probes, and the log counts how many probe views are written while a water pass runs ("[cubes] probe views so far", every 30 s). If that stays at 0 and the water is still flat, the probes aren't the cause and the next test is `bHideGameCubemaps=0`.
+- Check in game: the grate room with RT on: the grid's shadow on the walls like the game's. Possible cost: one more short ray per shadowed lamp per pixel (the overlay's lamps time). The lake: is the water still flat? Then send the log.
+
+## 0.5.228 - 2026-12-01
+
+Water looks like water again with RT on.
+
+- **Water flat and dark with RT on (Va'ruun'kai lake, your probes at 21:08):** the game draws water in its own pass after the lighting, and the water takes its reflections (sky, shore, wave highlights) from the game's reflection probes. While RT reflections are on, the plugin blanks those probes to black everywhere, so the water reflected black: a flat navy surface with no waves. The game's Water pass is now hooked and keeps the real probes, as GatherIndirect already did (0.5.131).
+- **Water tiles in the RT scene:** the water surfaces (41.6 m tiles, family 12 material 38) were solid RT objects: they shadowed and darkened the lake bed's GI and reflections, and the invisible-object detector kept switching them in and out (the GI pops in your overlay; the top cause of pops at that lake, 54 events). Water is now traced by nothing, like a glow card; the game's own water drawing is untouched.
+- **0.5.227 checks:** the fast lane for new objects is working (1,506 meshes built first in that run; objects waiting for their ray-tracing data were out 6-8 frames instead of 10). The load hang at 21:01 did not come back on the next load of the same save.
+- Check in game: the same lake with RT on and off (F8): waves, sky and shore reflections like the game's. The log should say "[G1] Water executes" once.
+
+## 0.5.227 - 2026-12-01
+
+Messy shadows and reflections in a sunken plaza fixed; the 0.5.225 glass fix no longer makes mixed materials flip; new objects get into the RT scene faster.
+
+- **Messy shadows and reflections (your probes at 20:47):** a coarse ground tile (the 32 m, 288-triangle landscape stand-in) ran up to 2.8 m above the plaza floor, which the game draws through another path. Its faces shadowed the floor in big angular patches and the floor's reflections showed it (dark: HDR 0.08-0.10 where the game shows 0.6-0.7). The invisible-object detector (`bPhantomDetect=2`) now covers ground tiles too: a tile the camera keeps meeting in front of what the game draws is taken out of shadows, reflections and GI; tiles lying on the real ground stay.
+- **0.5.225 side effect fixed:** glass -> solid switches fell from 1,245 to 171, but materials with both see-through and solid copies (76, 1545) flipped about 2,400 times each way: a see-through copy followed the material's memory, which its own score kept clearing and the solid copies kept setting. Each copy now also remembers being see-through, and the material's memory applies only to copies not judged yet.
+- **New objects joining late (0.5.226's fallback didn't help: 185 against 182):** when an object streams in, all its detail levels are new, so there was nothing to fall back on. The TLAS build now reports meshes it wanted within 60 m but had no ray-tracing data for, and those are checked every frame and built first after 3 frames of settling (was: the next 10-frame scan, then 10 more frames). The log's BLAS line counts them ("fast-laned").
+- Check in game: the same plaza (pillars, glossy floor) with the sun out: no angular shadow patches, clean floor reflections. In the soak report: "no BLAS yet" joins down, material 76/1545 flips gone, family 31 / mesh 630 gone from the sweep's IN FRONT list.
+
+## 0.5.226 - 2026-12-01
+
+Fewer pop-ins of new objects; the soak sweep no longer mistakes glass for invisible objects.
+
+- **Objects joining the RT scene late:** a mesh the plugin hasn't seen before waits about 10 frames (it must stay unchanged, then be built) before it can be ray traced. Meanwhile the object was missing from the RT scene: no shadow, no lamp shadow, nothing in reflections or GI, then a pop-in (182 times in the 0.5.224 soak run, median 19 m away). The scene hold (0.5.216) only covered objects switching between two meshes at the same spot. Now, while an object's mesh has no ray-tracing data yet, its other detail level is traced instead if that one is ready (part of `bHoldSceneChanges`).
+- **Material 862 was glass, not an invisible object:** the sweep's camera ray also hits glass, and the game draws glass without depth, so a real 4 m window panel counted 71 times as "an RT object in front of the visible surface". The probe now checks whether its first hit is see-through glass; the sweep counts those separately ("through glass") and only lists the rest as suspects.
+- Check in game: in the soak report, "joined the RT scene (was out: no BLAS yet)" should drop, and the sweep's "IN FRONT" list should no longer show window panes. Watch for an object that briefly shows a coarser shape as it first appears.
+
+## 0.5.225 - 2026-12-01
+
+Fewer lamp, reflection and GI pops: glass-tagged objects that the game draws solid no longer flip.
+
+- **From the 0.5.224 soak run:** some objects use a glass material but are drawn as ordinary solid surfaces (materials 672, 141, 261, 105). The plugin learns which ones from what it sees on screen; until then they count as glass, and lamp shadows, reflections and GI see through them. That switch happened 1,245 times near the camera, and those materials were the ones logged most often next to pops. It was learned separately for every copy, so each copy you walked up to started as glass and turned solid a moment later. One frame of see-through samples could also switch a copy back.
+- **Fix:** the result is also remembered per material, so a new copy of a material known to be drawn solid is solid from its first frame. Switching back to glass now needs the smoothed score (about 0.2 s), not a single frame. A material is forgotten again as soon as one of its copies scores see-through.
+- Sun shadows are not affected (the sun already treats glass and solid alike).
+- Check in game: the same places. In the soak report, "ray mask 0x02 -> 0x03" should drop a lot, and LPOP / GIPOP / RPOP with it. Watch for a real window that briefly blocks lamp light or reflections when it first comes into view (it would clear within about 0.3 s).
+
+## 0.5.224 - 2026-12-01
+
+Performance: two savings in the lamp work that shouldn't change the picture.
+
+- **0.5.223 result:** everything looked fine, but frame rate has been rougher lately. The last soak run (20:09): about 32 fps, with the plugin's GPU passes taking 22 ms a frame on average (GI 7.7, reflections 5.8, lamps 4.7 with spikes to 12.6, TLAS 2.0). GI and the lamp pass cost most in lamp-heavy interiors.
+- **Lamps at ray hits:** every reflection, glass and GI hit went through the whole lamp list (up to 512 lamps), loading each lamp's full record. Lamps out of reach (past the end of their falloff) or behind the surface are now dropped after a quick check that reads only 2 of the 8 rows.
+- **Lamp shadow rays:** on screen (up to 8 shadow rays per pixel at Ultra) and at ray hits, a lamp that gives less than 3% of a surface's lamp light no longer gets a shadow ray; its shadow can't be seen next to the brighter lamps.
+- Check in game: compare fps in the same places (Neon, Jemison, a city); the overlay (F7) shows the per-pass GPU times. Watch for light leaking through walls from weak lamps (unlikely: only lamps under 3% of the total skip their shadow).
+
+## 0.5.223 - 2026-12-01
+
+Lamp light on things seen in reflections (and GI bounces) now matches how the same lamps light the screen.
+
+- **0.5.222 result (Neon):** the second wall's reflected floor looked right and the ceiling light stayed in the reflection off screen.
+- **The cause underneath:** when a reflection shows something that is off screen, the plugin lights it itself. Its lamp maths differed from the on-screen RT lamp pass in two ways: it left out the 1/pi of the game's diffuse lighting (so every lamp was 3.14x too bright there), and its lamp shadow rays went to the first lamps it found, not to the strongest lamps the game shadows. In the Neon probe, "game lamps" made up HDR 6 of the floor's 6.2 while the screen showed that floor at 0.5-1.6.
+- **Fix:** hits now use the on-screen pass's own lamp code (falloff, cone, and the same shadow-ray length that stops short of the fixture), with the 1/pi, and the strongest game-shadowed lamps get the shadow rays (`iHitLampShadowRays`, at most 4).
+- The 0.5.222 cap (2x the game's probe, lamp-lit part only) stays as a safety net; it should now rarely bite.
+- Check in game: reflections of lamp-lit things that are off screen should match how those things look when you face them (before, they were brighter). **GI uses the same code**, so lamp light bouncing onto nearby surfaces is about a third of what it was: check that indoor rooms don't look flatter or darker, and that lamp-lit corners still get some bounce.
+
+## 0.5.222 - 2026-11-30
+
+From four Neon probes (0.5.221 fixed the first wall).
+
+- **Lights vanishing from reflections when they leave the screen:** a ceiling light (an emissive material, brightness 191, +3.5 EV) reflected in the floor only while the light itself was on screen. On screen the reflection takes the light's real colour from the screen (HDR about 11.7); off screen it uses our own shading, and the brightness cap from 0.5.193 (meant for objects our lamps over-light) cut it to 4x the game's dim probe in that direction. The cap now applies only to the lamp-lit part of our shading; an object's own light (its material emission and the glow remembered from the screen) passes uncapped.
+- **Glossy walls still reflecting a floor too bright:** the second wall's reflection rays hit the floor correctly now, but our lamps lit that floor to HDR 8-9 while the game shows it at about 0.5 (three strong spot lamps within 8 m); the cap brought it to 2-4x too bright. The cap is now 2x the game's probe instead of 4x.
+- Check in game: the ceiling light should stay in the floor reflection when you look away from it; the second wall's reflected floor should be darker. Watch for reflections that got too dark elsewhere (off-screen objects lit by lamps).
+
+## 0.5.221 - 2026-11-30
+
+- **Fixed (from 0.5.214): a glossy wall in Neon reflected the floor far too bright.** The probes: the reflection rays from the red wall passed straight through the floor (records 32669/32681, an ordinary solid material, 628) because the floor was classified "hidden from reflection rays". One ray then found nothing and used the game's bright reflection probe (about 15x brighter than the floor really is); the other reached the room 19 m beyond. 0.5.214 had made the classification read the stable detail level's material, and for this floor that level carries a different material. The classification reads the same material as before 0.5.213 again; the flip-flopping 0.5.213-0.5.214 were meant to stop is held down by the 0.5.216 sticky kind (a change has to last half a second).
+- Affected more than reflections: objects classified that way also cast no sun or lamp shadow. Shadows on and from floors and similar objects may come back.
+- Check in game: the same wall in Neon (the reflected floor should be dark like the real one); and whether the pops come back in the soak report (they shouldn't, much).
+
+## 0.5.220 - 2026-11-30
+
+- **0.5.219 confirmed:** character shadows are whole again (owner). The same run counted far fewer exploded character copies (656 against 2,286-6,258 before), so the detail-level mismatch was behind most of those too.
+- **Fixed: carried items (cups, briefcases) cast no shadow.** Probes on carried items: in 5 of 6 the camera ray went straight through the item and hit the wall 1-2 m behind it, so the item wasn't where the game draws it. These items are character attachments with one bone and no per-vertex weights; the game simply moves them with that bone. Our copy only applied bones through a weight list, so such an item stayed in its rest position at the character's feet. Now an attachment without weights follows its bone. (The probe that did hit an item hit an ordinary object, which already worked.)
+- Check in game: NPCs carrying cups, briefcases, tablets, guns: the item should be in their shadow, in their hand, and in reflections.
+
+## 0.5.219 - 2026-11-30
+
+- **Fixed: character shadows losing arms and legs up close** (owner: "fine further away, but as I get closer they lose body parts, usually the arms and legs"). Since 0.5.197 a character's shadow copy uses the stable detail level's mesh (its triangles, vertex count and bone weights), but the vertex positions were still read from the level the game currently draws. Far away both are the same level, so the shadow looked right; up close the game draws its detailed mesh, the positions came from that one, and the body fell apart. Positions now come from the same mesh as the triangles (the mesh's own bind pose, posed with the character's bones), except when the copy's mesh is the one the game is drawing (then the game's own posed vertices are used, as before).
+- This may also be what made distant characters' copies "explode": the game switches detail levels with distance, so the two meshes could disagree at any range.
+- Check in game: walk up to standing NPCs. Their shadows should keep arms and legs at every distance. Also watch character shadows while they walk (the pose should match).
+
+## 0.5.218 - 2026-11-30
+
+- **Fixed (from 0.5.213): NPC shadows missing most of the body.** 0.5.217 didn't fix it, and its log showed the character guard had pulled in only 441 vertices all session, so the guard wasn't the cause any more. The other change touching characters was 0.5.213: the leaf/fence cutout test (which characters' shadow rays also go through, since their copies are non-opaque) started reading the material of the stable detail level, and that cut most of the body away. The cutout test, and the colour of objects seen in RT reflections, read the same material as before 0.5.213 again. How an object is classified (casts shadows or not) keeps the 0.5.214 rule, so the kind flips stay fixed.
+- Check in game: the same plaza. NPC shadows should be whole people again. Keep an eye out for whether the pops come back (they shouldn't: the flips were in the classification).
+
+## 0.5.217 - 2026-11-30
+
+- **Fixed (from 0.5.215): character shadows missing parts of the body.** The guard learned each copy's "usual size" from earlier frames, but it also learned from frames where the copy had collapsed to almost nothing (those happen), so for some characters it learned "about 0.1 m" and then squeezed their normal body into that box: shadows without arms or legs. The guard now takes its box from the character mesh itself: every pose-free (bind) position fits within the mesh's coordinate range, and the box is that range widened by half plus 0.5 m. A real pose stays inside it; the 5-30 m explosions don't. Nothing is learned any more, so it can't go wrong that way.
+- Check in game: the same spot as the screenshot. The character's shadow should be whole again, and crowds 20-30 m away still shouldn't throw blobs.
+
+## 0.5.216 - 2026-11-30
+
+The scene hold: objects no longer drop out of the RT scene while their new mesh is being prepared.
+
+- **0.5.215 result:** clean run; the character shadow guard pulled about 3.7 million stray vertices back in over ~2,000 copy-frames (exploding copies kept their usual size); the material fix cut the kind flips about fourfold.
+- **The pops left:** when an object's stable mesh switches, the new mesh needs its ray-tracing data (BLAS) built first. Until then the object left the RT scene, and its shadow with it; a moment later it joined again: a pop out and a pop back in (the journal: whole groups "left (no BLAS yet)" and "joined (was out: no BLAS yet)").
+- **Fix:** each object remembers the last mesh it was traced with. While the new one has no BLAS yet, the old one is used, for up to 2 s, and only while the object stays where it was (otherwise the memory is cleared).
+- **Sticky kind:** a few family-12 objects whose stable mesh itself keeps switching material (7 <-> 84) still flipped between casting shadows and not. A change of kind now has to last half a second before it counts.
+- `[RT] bHoldSceneChanges=1` (0 = off). It uses a 16 MB per-object buffer (it used to exist only with the soak monitor or the verbose log).
+- Check in game: the same places. Far fewer "no BLAS yet" lines in the journal and fewer pops; watch for an object that briefly shows its old shape after a change (up to 2 s).
+
+## 0.5.215 - 2026-11-30
+
+The character shadow guard.
+
+- **The problem:** the 0.5.213 run logged 234 exploded character shadow copies (6,258 counted) in 4 minutes, mostly 22-27 m away and not right after a slot change; a 1.5 m character's copy spanned up to 32 m. Those are the shadows that "freak out": most likely distant characters whose bones the game updates differently (its animation detail drops with distance), so our copy is posed with stale or wrong bones.
+- **The guard:** each character copy learns its usual box (from frames that look normal; the size read-back now always runs, not only with the soak monitor). The skinning pass gets that box, widened by a third of its size (at least 0.3 m), and pulls any vertex outside it back onto the box; a vertex that isn't a number goes to the box centre. The shadow then keeps its usual size instead of becoming a blob. It needs about 20 frames to learn a new character; until then nothing changes. `[RT] bCharacterShadowGuard=1` (0 = off).
+- Also: a skinned vertex that isn't a number is never written into a BLAS any more (it goes to 0 when the guard has no box yet).
+- The soak monitor still measures the raw copy, so CHAR lines still appear; they now say how many vertices the guard pulled in. The main log sums it every 600 frames (`[chars] shadow copy guard`).
+- Check in game: crowds at 20-30 m. Character shadows shouldn't burst into blobs any more. Watch for characters in big poses (sitting down, climbing, ragdolls) whose shadow looks clipped.
+
+## 0.5.214 - 2026-11-30
+
+- **0.5.213 ran clean with every soak pass on** (4.4 minutes, no hang). With the after-load timing fix of 0.5.211 that makes three clean runs: the earlier hangs were most likely that bug, not the picture pass or the character check.
+- **The kind flips, third try:** the journal now records the material of the traced mesh, and it still flipped, from 0.5.213's own rule. While the changing detail level pointed at the same mesh as the stable one, 0.5.213 used its material, and that material was a built-in one (family 12: 10, 15, 19 ...), while the stable level's was an ordinary one (90). So the kind still flipped about 15,000 times in 4 minutes. Now the stable level's material is always used when its mesh is traced.
+- **Seen, not fixed yet:** 234 exploded character shadow copies were logged (6,258 counted), mostly 22-27 m away and not right after a slot change, the worst spanning 32 m. That looks like distant characters whose bones the game updates less often or differently. A guard against them is next.
+- Check in game: the same place. The CHURN "ray mask" lines should be nearly gone, and with them most pops. Watch whether family-12 things (screens, signs, holograms) now cast shadows or show in reflections where they shouldn't.
+
+## 0.5.213 - 2026-11-30
+
+The real fix for the objects that switch kind, and the last step of the crash check.
+
+- **0.5.212 ran clean with the picture pass on** (4 minutes, no hang). Its pop fix didn't work: in a busier place the journal showed the same kind of flips (family-12 objects with materials 8, 9, 11, 16 and 30 switching between "solid" or "hidden" and "effect", about 4,000 times), 139 of the 160 detailed pops had such a change next to them.
+- **Why:** these objects' stable detail level (the mesh we trace) uses an ordinary material; only the swapping level briefly uses one of the game's built-in effect materials. So 0.5.212's "either level" rule still flipped.
+- **Fix:** every lookup that decides how an object behaves now reads the material of the same detail level as the traced mesh: its kind (solid, glass, effect, screen, window), its leaf/fence cutout texture, and its colour in reflections and GI. The 0.5.212 rule is gone. Watch for: objects whose look in RT reflections changed, leaf cutouts, and anything that should or shouldn't cast a shadow.
+- **Crash check, step 3:** the character size check is back on as well (`bSoakCharacterSizes=1`).
+- Check in game: the same busy place as last time. Far fewer POP/FLICKER events and CHURN "ray mask" lines, and no hang.
+
+## 0.5.212 - 2026-11-30
+
+The first pop fix found by the soak journal, and the next step of the crash check.
+
+- **0.5.211 ran clean** (12.7 minutes, no hang, no device removal, no false "never executed" markers after loads), with the picture pass and the character size check off.
+- **Pop fix:** the journal named the cause for 27 of the 41 detailed pops: objects next to them switched kind. Mostly family-12 objects (material 22) flipping between "effect" (no shadow) and "hidden" or "solid" about 30 times a second within 60 m, and some solid objects flipping to "effect" and back. The RT copy of an object uses the stable detail level (LOD entry 1) since 0.5.184, but its kind was still decided from the material of the changing detail level (entry 0). Now an object is also an effect when the stable level's material is one of the game's built-in ones, so it stops flipping. Watch for: an object that should cast a shadow and no longer does.
+- **Crash check, step 2:** the picture pass is back on (`bSoakThumbnails=1`); the character size check stays off.
+- Check in game: a normal session like the last one. Fewer pops in the report (and in the overlay), and no hang.
+
+## 0.5.211 - 2026-11-30
+
+After the whole PC froze during the 0.5.210 run (02:50).
+
+- **What the logs show:** the GPU stopped at about 02:50:10.5 (the soak log's last line), 42 s after the last load, with Frame Generation on and RT taking about 26 ms per frame. Windows removed the device at 02:50:13.8 (page fault at address 0, the same signature as before), then the whole system froze and was reset with the power button. No bluescreen was recorded, and the crash report was cut off mid-write, so the culprit can't be named from it.
+- **Bug fixed (since 0.5.203):** after every load, the GPU-completion check took the first passes recorded after RT resumed for "never executed" (their marker was 800 frames ahead of the GPU's last value from before the load) and stopped waiting for them. For the first few frames after a load, buffers could be freed or reused while the GPU might still be using them. A pass now counts as never executed only when the GPU makes no progress on it while 300 newer frames are recorded.
+- **Safer test defaults:** 0.5.208's two new GPU pieces (the per-frame picture pass and the character size check) are off in the ini for now (`bSoakThumbnails=0`, `bSoakCharacterSizes=0`). There were two GPU failures in three runs since they were added and none in the runs before. The rest of the soak monitor stays on.
+- Check in game: a normal session. If it runs clean, turn `bSoakThumbnails` back on for the next one, then `bSoakCharacterSizes`.
+
+## 0.5.210 - 2026-11-30
+
+Fixes from the first 0.5.209 run (no hang this time, all seven additions working).
+
+- **Scene journal finally lists its changes:** the counter that picked each change's place in the list read back as 0 every frame (even after moving it), while the totals next to it counted. Changes now go into a fixed slot per object, emptied every frame, so no counter is needed.
+- **Character shadow events say what just happened to that character:** a CHAR line now adds whether its slot was handed over, it just got its shadow copy, or its mesh switched (with the mesh numbers) in the frames around it. The run logged 48 exploded copies at 22-30 m right after a load, during 408 slot handovers and about 6,000 mesh switches.
+- **Place names:** the location came back empty; it now uses the game's own location function, with the worldspace name when the cell has none.
+- **Fewer false light alarms:** the reflection/GI/lamp watcher ignores screen tiles that are dark in both frames (they caused jumps like "darkened x0.21" in the sky).
+- Check in game: a normal session; afterwards the report should list CHANGE lines and CHURN summaries, PLACE should name the location, and CHAR lines should say what happened to the character.
+
+## 0.5.209 - 2026-11-30
+
+After a GPU hang on 0.5.208 right after the first load.
+
+- **The hang (02:36:21):** the game switched Frame Generation on during the load; 2.4 s later, just as the load finished and RT started again, the GPU hung. DRED lists only Frame Generation's own pacer command lists as unfinished (page fault at address 0), not ours: the same signature as the 0.5.187 screenshot hang. 0.5.208's new GPU work starts at exactly that moment, though, so it can't be ruled out yet.
+- **New switches** in `[Soak]` turn each new piece off without a rebuild: `bSoakThumbnails` (the per-frame picture pass: pictures and the reflection/GI/lamp watcher), `bSoakCharacterSizes` (the character copy size check) and `bSoakGameState` (place and menu polling). If the hang comes back, set `bSoakThumbnails=0` first.
+- **Scene journal:** the new DEBUG line showed a frame whose "left" total was 1 while the list count read 0. The count now has its own word (word 7).
+- Check in game: load in the same way. If it hangs again at the same moment, try `bSoakThumbnails=0`, then `bSoakCharacterSizes=0`.
+
+## 0.5.208 - 2026-11-30
+
+Seven additions to the soak monitor, so a run shows what happened instead of leaving it to guesswork.
+
+- **Pictures:** every detected event (and every Alt+Numpad . mark) saves a picture: three small frames side by side (before, at, after) with the area boxed in red, in a folder named like the soak log. A new GPU pass makes a 384-pixel-wide picture of every frame for this (`shaders/SoakThumb.hlsl`, only with the monitor on). The HTML report shows them. At least 2 s apart, at most 400 per session (`iSoakPictureGapSeconds`, `iSoakMaxPictures`).
+- **Exploded or collapsed character shadows:** the character skinning pass now measures each shadow copy's size every frame. A copy that suddenly spans far more than usual (EXPLODED), shrinks to almost nothing (COLLAPSED), or has broken vertex positions (BROKEN) is logged as **CHAR**, with the character, distance and slot, plus a picture.
+- **Place and game state:** the log names where you are (location and cell, interior or exterior: **PLACE**), which menus are open (**MENU**: pause, photo mode, inventory, map and so on), when another program is in front (**FOCUS**) and when the render size changes (**RES**). Detection pauses during menus and alt-tab. The report counts events per place.
+- **Who caused a hitch:** the plugin times its own CPU work each frame (scene update with character skinning and TLAS, sun, reflections, GI, lamps, glass and capture, the monitor itself). The heartbeat has the averages and the worst frame, and each **HITCH** line says how much of that frame was the plugin and which part.
+- **Settings snapshot:** every ini setting goes into the log at start (**SETTINGS**), and each quality change is logged with its source.
+- **Light watcher:** the same pop/flicker detector now also watches the RT reflection output, the GI output and the lamp lighting (**RPOP/RFLICK**, **GIPOP/GIFLICK**, **LPOP/LFLICK**), in stops of brightness (`fSoakLightStep`, 1 = twice or half). The game's own blinking lights and signs can show up here too: the pictures tell them apart.
+- **Detection while moving:** each frame is lined up with the previous one for camera turns (reprojected through the camera), so events count while turning (up to 4 degrees per frame) and walking (up to 0.15 m per frame), not only while standing still.
+- **Journal check:** the 0.5.207 runs counted scene changes but listed none of them. The first few journal headers are now written as DEBUG lines to find out why.
+- Seen in the Jemison test (0.5.207): your own character copy and two others changed mesh every frame, between ids exactly 256 apart (1 and 257, 2 and 258, 3 and 259). That looks like the game keeping two copies of each skinned mesh and swapping them every frame. If one of the two is half-written when we skin it, that would garble the shadow: the new CHAR check should catch it.
+- Check in game: the game runs as before with the monitor on; a picture folder appears next to the soak log; the overlay shows the place. Then a normal session with Alt+Numpad . marks, and send the report.
+
+## 0.5.207 - 2026-11-30
+
+Soak monitor fixes from the first test run (5.5 minutes, a crowded area).
+
+- **Lost log fixed:** at start-up, the plugin keeps the newest 30 logs in `Starfield RT Logs\` and deleted the rest, counting soak logs too. They sort first by name, so the first soak log was deleted when the game was started again. Only the plugin's own `Starfield RT ...log` files are pruned now (soak logs keep their own limit of 20).
+- **The probe no longer hits your own body:** its camera ray starts 0.4 m out. In the first run many probes reported a skinned object 1-3 cm in front of the camera (the first-person body) as "an RT object the game doesn't draw".
+- **The scene journal names what changes:** the first run counted about 1,000 ray-mask changes a second within 60 m while standing still, but none were listed (the in-view filter dropped them all). Now every 5 s a **CHURN** line sums every listed change by kind, family, material and mask (for example "glass -> drawn-solid glass" or "solid -> hidden (phantom)"), with how many objects and the busiest record. A pop with no in-view change lists the nearest changes of any size.
+- **Character context in pops:** each pop or flicker now says how many characters got or lost a shadow copy or changed mesh in those frames, with the nearest distance, and how many slots are in use.
+- **Flickers are probed three times** (about 6 frames apart), so the probes catch the spot both shadowed and lit.
+- **Report:** memory trends only count after the first 3 minutes of live RT (start-up loading looked like a leak); a new **Hot spots** section lists screen areas flagged again and again from the same place; a "What keeps changing" list comes from the CHURN lines.
+- Check in game: go back to the crowded spot from the first test, stand still for 30 s, press Alt+Numpad . when something flickers, then run the report.
+
+## 0.5.206 - 2026-11-30
+
+The Starfield RT overlay: a separate see-through window over the game.
+
+- **F7** shows or hides it; **Ctrl+F7** switches pages; you can also click the tabs. It's a window of its own that sits on top of the game (drawn on its own thread with plain Windows drawing), so it never touches the game's rendering and can't add Frame Generation trouble. It never takes keyboard focus from the game. Drag its title bar to move it, its bottom-right corner to resize it, and scroll with the mouse wheel (in menus or with the cursor free). The position and size are saved in the ini. It hides itself while another program is in front. It needs borderless or windowed mode, and it doesn't show in in-game screenshots.
+- **Live page:** the plugin version and whether RT is on, loading or fading in; the quality levels; rendered fps and frame time (with a note when Frame Generation doubles what you see); VRAM against the budget; the game's RAM; the RT GPU time per pass; DLSS, Ray Reconstruction and Frame Generation state; each effect's mode; with the soak monitor on, the scene size, character shadow slots and the pop/flicker/hitch counts. Below that, everything found and every notification, newest first and colour-coded: pops, flickers, shimmer, auto probes and what they hit, sweeps that found objects in front of the real surface, hitches, loads, RR changes, GPU problems, your marks, and every hotkey message. New ones get a coloured bar for 5 seconds.
+- **Keys & settings page:** every hotkey (with the keys from your ini) next to what it does and its current setting, grouped into everything, reflections, GI and lamps, sun shadows and glass.
+- `[Overlay]` in the ini: `bOverlay`, `iOverlayKey` (118 = F7), `bOverlayStartVisible`, `bOverlayHideWhenGameInactive`, `fOverlayOpacity`, and the saved window rectangle.
+- The RT GPU times are now kept even with the soak monitor off (for the overlay).
+- Check in game: the overlay opens at the top right when the game starts rendering; F7 hides and shows it; Ctrl+F7 switches pages; toggling effects updates both pages; the game keeps the keyboard and mouse while the overlay is up.
+
+## 0.5.205 - 2026-11-30
+
+Soak monitor: a second log built to catch pop-ins, flicker, character-shadow glitches, phantom objects, hitches and leaks during a long run, and a script that turns it into a report.
+
+- **Turn it on** with `[Soak] bSoakMonitor=1` (on in the shipped ini for the soak run; it must be off for the release). Each game start writes `Documents\My Games\Starfield\SFSE\Logs\Starfield RT Logs\Soak <start time>.log`, flushed line by line so a crash keeps everything before it. The newest 20 are kept.
+- **Heartbeat, once a second:** fps, average, worst and 1% low frame time, the plugin's GPU time per pass (BLAS, TLAS, sun, soft filter, reflections, GI, lamps, glass, capture, RR guides), scene and BLAS counts, character shadow slots and their events, scene changes near the camera, pops and flickers seen, GPU waits and dark frames, VRAM and RAM, RR/DLSS/Frame Generation state, every effect's mode, loading state, camera position, direction and speed.
+- **Shadow watcher:** the RT sun shadow mask is read back every frame as a 48 x 27 grid. When a tile's shadow jumps by 20% of the tile or more while the rest of the screen holds still and the camera isn't turning, it logs a **POP** (the change stays), **FLICKER** (it comes back within 4 frames) or **SHIMMER** (the same tile flickers 3+ times in 2 s), with where on screen and how big.
+- **Scene journal:** the instance pass now remembers each object's state from the last frame and lists every object within 60 m that joined or left the RT scene, switched mesh, or changed ray mask or hit group, with the reason when it was left out (no BLAS yet, too small on screen, past the cull distance, too big, bad record). Pops and flickers name the changes near the camera in their frames, so the likely culprit is written right next to the event.
+- **Automatic probes:** each pop or flicker (at most one every 3 s) aims the probe at the spot: what the camera ray hits there, whether that matches the visible surface, and what blocks the sun (record, family, material, mesh, size, face). Every 10 s a sweep probes a 16 x 9 grid and lists RT objects the camera ray hits in front of the visible surface (things the game doesn't draw there, like "an object above the walkway") and sun blockers nothing on screen shows.
+- **Also logged:** hitches (a frame over 3x the median and 50 ms), loads, Ray Reconstruction state changes, every hotkey and toggle, GPU waits and device removal.
+- **Alt+Numpad .** now also writes a mark into the soak log: the last 10 s of events, a heartbeat and a centre probe (plus the character slot events, as before).
+- **Report:** `py -3 tools\soak_report.py` reads the newest soak log and writes `Soak Report <time>.md` and `.html` next to it: performance, memory trends (with a leak warning), stability, pops and flickers with their likely causes, the most frequent sun blockers at pops, phantom candidates, character slot pressure, your marks and a timeline.
+- Small change: a Numpad . probe pressed while another probe is still in flight now waits for it instead of being dropped.
+- Cost with the monitor on: one copy of the shadow mask per frame, an 8 MB per-object state buffer, and a probe every few seconds. With it off, nothing changes.
+- Check in game: the game runs as before; a `Soak ...log` file appears with an HB line every second; after a few minutes, run the report and send it.
+
 ## 0.5.204 - 2026-11-29
 
 Fixes from a second external audit of 0.5.200-0.5.203.

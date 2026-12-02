@@ -36,6 +36,7 @@ namespace rt
     int CurrentSunMode();
     // 0.5.177: Alt+Numpad 3: sun shadow rays start at the depth point (true) or on our copy of the surface. Returns the new state.
     bool ToggleDepthOrigin();
+    bool DepthOriginOn();  // 0.5.206: overlay
 
     // 0.1.30: live soft-shadow on/off (hotkey). Returns the new state.
     bool ToggleSoftShadows();
