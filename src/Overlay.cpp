@@ -315,7 +315,7 @@ namespace rt::overlay
             wc.lpfnWndProc = WndProc;
             wc.hInstance = self;
             wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
-            wc.lpszClassName = L"StarfieldRTOverlay";
+            wc.lpszClassName = L"StarlightOverlay";
             RegisterClassExW(&wc);
             g_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
             g_bold = CreateFontW(-14, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -330,17 +330,17 @@ namespace rt::overlay
                 y = mi.rcWork.top + 24;
             }
             h = (std::min)(h, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top));
-            g_wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"Starfield RT overlay",
+            g_wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"Starlight overlay",
                 WS_POPUP, x, y, w, h, nullptr, nullptr, self, nullptr);
             if (!g_wnd) {
-                REX::WARN("Starfield RT: [overlay] window could not be created ({})", GetLastError());
+                REX::WARN("Starlight: [overlay] window could not be created ({})", GetLastError());
                 return;
             }
             SetLayeredWindowAttributes(g_wnd, 0, static_cast<BYTE>(std::clamp(g_set.opacity, 0.2f, 1.0f) * 255.0f), LWA_ALPHA);
             g_wantVisible = g_set.startVisible;
             SetTimer(g_wnd, 1, 50, nullptr);
             g_running = true;
-            REX::INFO("Starfield RT: [overlay] window open at ({}, {}) {}x{}; key {:#x} shows/hides it, Ctrl+key switches pages", x, y, w, h, g_set.key);
+            REX::INFO("Starlight: [overlay] window open at ({}, {}) {}x{}; key {:#x} shows/hides it, Ctrl+key switches pages", x, y, w, h, g_set.key);
             MSG m;
             while (GetMessageW(&m, nullptr, 0, 0) > 0) {
                 TranslateMessage(&m);

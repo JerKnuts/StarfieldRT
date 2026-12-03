@@ -1,5 +1,5 @@
 ScriptName SFRT_OptionsQuest extends Quest
-{Starfield RT: copies the Gameplay Options choices into globals that the SFSE plugin reads every 30 frames.
+{Starlight: copies the Gameplay Options choices into globals that the SFSE plugin reads every 30 frames.
 0.5.92: Ray Tracing On / Off. 0.5.94: + Ray Tracing Quality (Low / Medium / High / Ultra).}
 
 GameplayOption Property SFRT_GPO_RayTracing Auto Const Mandatory

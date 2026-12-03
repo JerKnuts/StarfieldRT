@@ -74,9 +74,12 @@ namespace rt
         constexpr DXGI_FORMAT       kRrFormats[4] = { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
                                                       DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT };
         ComPtr<ID3D12Resource>      g_dlTiles, g_dlDiff, g_dlSpec;   // tile lamp lists; RT0 / RT1 working copies (UAV)
+        ComPtr<ID3D12Resource>      g_dlDbgRb;                       // 0.5.255: the lamp pass's screen-centre values (read back)
+        std::uint64_t               g_dlDbgOff = 0;                  // where they sit in g_dlDiff (after the image)
         UINT                        g_dlW = 0, g_dlH = 0;            // 0.5.208: size of the last lamp pass (soak thumbnails)
         std::uint64_t               g_dlTilesBytes = 0, g_dlBufBytes = 0;
         std::atomic<int>            g_dlMode{ 1 };
+        std::atomic<bool>           g_dlSkipFlashlight{ false };  // 0.5.254: debug, Alt+Numpad 2
         std::uint32_t               g_dlFrame = 0;  // 0.5.79: changes the soft-shadow sample every frame
         // 0.5.34: when our RT lamp pass last ran (ms tick). Was a countdown of 3 lamp-list captures, which ran out within
         // one frame outdoors (the game reads its lamp list several times per frame there): the game's lamps came back for
@@ -132,7 +135,7 @@ namespace rt
             static const char* const kStage[7] = { "?", "no glass coverage", "no room for the ray", "rejected", "debug view", "reflected", "WATER" };  // 0.5.239: + water
             std::uint32_t newest = 0;
             for (int i = 0; i < 64; ++i) newest = (std::max)(newest, r[i * 16]);
-            REX::INFO("Starfield RT: [G3] crosshair over the last 64 frames (frame: stage | covered tagged hit fallback reflHit screenColour | "
+            REX::INFO("Starlight: [G3] crosshair over the last 64 frames (frame: stage | covered tagged hit fallback reflHit screenColour | "
                       "family, instance, distance m, candidates first/fallback, standoff, weight, reflection HDR lum):");
             for (std::uint32_t f = newest - 63; f <= newest; ++f) {
                 const std::uint32_t* e = r + (f & 63u) * 16;
@@ -140,7 +143,7 @@ namespace rt
                 const std::uint32_t b = e[1];
                 float t, st, va, lum;
                 std::memcpy(&t, &e[3], 4); std::memcpy(&st, &e[5], 4); std::memcpy(&va, &e[6], 4); std::memcpy(&lum, &e[7], 4);
-                REX::INFO("Starfield RT: [G3]   {}: {:<19} | {}{}{}{}{}{} | fam {:2}, inst {}, {:.2f}, cand {}/{}, standoff {:.2f}, weight {:.2f}, lum {:.3f}",
+                REX::INFO("Starlight: [G3]   {}: {:<19} | {}{}{}{}{}{} | fam {:2}, inst {}, {:.2f}, cand {}/{}, standoff {:.2f}, weight {:.2f}, lum {:.3f}",
                     f, kStage[(std::min)(b & 15u, 6u)], (b & 16u) ? "C" : "-", (b & 32u) ? "T" : "-", (b & 64u) ? "H" : "-",
                     (b & 512u) ? "F" : "-", (b & 128u) ? "R" : "-", (b & 256u) ? "S" : "-", (b >> 24) & 0x1Fu,
                     e[2] == 0xFFFFFFFFu ? -1 : static_cast<long long>(e[2]), t, e[4] & 0xFFFFu, e[4] >> 16, st, va, lum);
@@ -149,13 +152,13 @@ namespace rt
                 float glow;
                 std::memcpy(&glow, &e[11], 4);
                 if (e[8] != 0xFFFFFFFFu)
-                    REX::INFO("Starfield RT: [G3]        reflection hit inst {} (family {}, material {}): {}; glow lum {:.3f}{}",
+                    REX::INFO("Starlight: [G3]        reflection hit inst {} (family {}, material {}): {}; glow lum {:.3f}{}",
                         e[8], e[9] & 0x1Fu, (e[9] >> 13) & 0x7FFFu, kLook[(std::min)(e[10], 4u)], glow,
                         glow == -1.0f ? " (glow memory not usable: sizes differ)" : "");
                 float parts[4];  // 0.5.125: what our shading of that hit is made of
                 std::memcpy(parts, &e[12], 16);
                 if (e[8] != 0xFFFFFFFFu && parts[0] >= 0.0f)
-                    REX::INFO("Starfield RT: [G3]        our shading: albedo {:.3f}, emission {:.3f}, game lamps {:.3f}, ambient + sun {:.3f} (HDR lum)",
+                    REX::INFO("Starlight: [G3]        our shading: albedo {:.3f}, emission {:.3f}, game lamps {:.3f}, ambient + sun {:.3f} (HDR lum)",
                         parts[0], parts[1], parts[2], parts[3]);
             }
         }
@@ -165,25 +168,25 @@ namespace rt
             {  // 0.3.6: on-screen colour at the crosshair, for calibrating material emission
                 float c[4];
                 std::memcpy(c, &d[104], 16);
-                REX::INFO("Starfield RT: [G3] F8 screen colour at the crosshair: HDR ({:.3f}, {:.3f}, {:.3f}), exposure {:.5f} -> radiance ({:.2f}, {:.2f}, {:.2f})",
+                REX::INFO("Starlight: [G3] F8 screen colour at the crosshair: HDR ({:.3f}, {:.3f}, {:.3f}), exposure {:.5f} -> radiance ({:.2f}, {:.2f}, {:.2f})",
                     c[0], c[1], c[2], c[3], c[0] / (std::max)(c[3], 1e-9f), c[1] / (std::max)(c[3], 1e-9f), c[2] / (std::max)(c[3], 1e-9f));
             }
             if (d[0] != 0x504D4447u) {
-                REX::INFO("Starfield RT: [G3] F8 dump: the glass pass did not reach the screen-centre pixel "
+                REX::INFO("Starlight: [G3] F8 dump: the glass pass did not reach the screen-centre pixel "
                           "(not covered by OIT glass there, or the ray had no room)");
                 return;
             }
             if (d[2] == 0xFFFFFFFFu) {
-                REX::INFO("Starfield RT: [G3] F8 dump: centre pixel covered by OIT glass = {}, camera ray hit nothing", d[1]);
+                REX::INFO("Starlight: [G3] F8 dump: centre pixel covered by OIT glass = {}, camera ray hit nothing", d[1]);
                 return;
             }
             {  // 0.5.61: the object's glass score (share of its pixels the game draws see-through; 0.5.63: reflects from 0.7, full from 0.9)
                 float score;
                 std::memcpy(&score, &d[7], 4);
                 if (score < 0.0f)
-                    REX::INFO("Starfield RT: [G3] F8 glass score: filter off (Alt+Numpad 4)");
+                    REX::INFO("Starlight: [G3] F8 glass score: filter off (Alt+Numpad 4)");
                 else
-                    REX::INFO("Starfield RT: [G3] F8 glass score of instance {}: {:.2f} -> {}", d[2], score,
+                    REX::INFO("Starlight: [G3] F8 glass score of instance {}: {:.2f} -> {}", d[2], score,
                         score >= 0.9f ? "real glass, full reflection" : score > 0.7f ? "partial reflection (fading in or out)"
                                                                          : "NOT drawn as glass by the game (only smoke over it): no reflection");
             }
@@ -195,11 +198,11 @@ namespace rt
                 for (int i = 0; i < count; ++i) s += std::format("{}{:08x}", i ? " " : "", d[first + i]);
                 return s;
             };
-            REX::INFO("Starfield RT: [G3] F8 dump: covered {}, instance {}, tagged glass {}, {:.2f} m, LOD dword {:#x} (type {}, material {}), "
+            REX::INFO("Starlight: [G3] F8 dump: covered {}, instance {}, tagged glass {}, {:.2f} m, LOD dword {:#x} (type {}, material {}), "
                       "triangle {}, material flags +108 = {:#x}", d[1], d[2], d[3], dist, bucket, bucket & 0x1Fu, (bucket >> 13) & 0x7FFFu,
                 d[6], d[32 + 27]);
-            REX::INFO("Starfield RT: [G3]   instance record: {}", words(8, 24));
-            REX::INFO("Starfield RT: [G3]   material entry:  {}", words(32, 72));
+            REX::INFO("Starlight: [G3]   instance record: {}", words(8, 24));
+            REX::INFO("Starlight: [G3]   material entry:  {}", words(32, 72));
         }
 
         std::atomic<bool>           g_mainDumpRequested{ false };  // 0.2.65: same for the main reflection pass
@@ -207,37 +210,77 @@ namespace rt
         int                         g_mainDumpPending = 0;
 
         // 0.5.40: every lamp near the centre surface, as our RT lamp pass sees it (see DumpLamps in RtReflectDebug.hlsl).
+        void LogLampPassCentre()  // 0.5.255: what the lamp pass itself added at the screen centre (last frame it ran)
+        {
+            if (!g_dlDbgRb) return;
+            void* m = nullptr;
+            const D3D12_RANGE r{ 0, 512 };
+            if (FAILED(g_dlDbgRb->Map(0, &r, &m)) || !m) return;
+            float v[40], w[16];
+            std::memcpy(v, m, sizeof(v));
+            std::memcpy(w, static_cast<const std::uint8_t*>(m) + 128, sizeof(w));  // 0.5.256: the flashlight's terms
+            std::uint8_t lamps[288];
+            std::memcpy(lamps, static_cast<const std::uint8_t*>(m) + 192, sizeof(lamps));  // 0.5.258: lamps at the centre
+            const D3D12_RANGE none{ 0, 0 };
+            g_dlDbgRb->Unmap(0, &none);
+            std::uint32_t tag;
+            std::memcpy(&tag, &v[0], 4);
+            if (tag != 0x4C415044u) { REX::INFO("Starlight: [lamps] lamp pass centre: no record yet"); return; }
+            REX::INFO("Starlight: [lamps] lamp pass at the screen centre: added diffuse ({:.4g}, {:.4g}, {:.4g}) specular ({:.4g}, {:.4g}, {:.4g}); "
+                      "RT0 before ({:.4g}, {:.4g}, {:.4g}) after ({:.4g}, {:.4g}, {:.4g}); RT1 before ({:.4g}, {:.4g}, {:.4g}) after ({:.4g}, {:.4g}, {:.4g}); "
+                      "albedo ({:.3f}, {:.3f}, {:.3f}) f0 ({:.3f}, {:.3f}, {:.3f}) rough {:.3f} metal {:.3f} type {}",
+                v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18],
+                v[19], v[20], v[21], v[22], v[23], v[24], v[25], v[26], static_cast<int>(v[27]));
+            REX::INFO("Starlight: [lamps]   flashlight terms there: E ({:.4g}, {:.4g}, {:.4g}) D {:.4g} F ({:.4g}, {:.4g}, {:.4g}) vis {:.4g} "
+                      "specular ({:.4g}, {:.4g}, {:.4g}) att {:.4g} diffuse ({:.4g}, {:.4g}, {:.4g}) N.L {:.3f}",
+                w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
+            static constexpr const char* kT[3] = { "point", "box", "spot" };
+            for (int k = 0; k < 6; ++k) {  // 0.5.258: every lamp the pass met at the centre (any distance)
+                std::uint32_t u[4];
+                float f[8];
+                std::memcpy(u, lamps + k * 48, 16);
+                std::memcpy(f, lamps + k * 48 + 16, 32);
+                float att, ndl;
+                std::memcpy(&att, &u[2], 4);
+                std::memcpy(&ndl, &u[3], 4);
+                if (u[0] == 0 && u[1] == 0) continue;
+                REX::INFO("Starlight: [lamps]   lamp at the centre: #{} {} flags {:#x} colour ({:.4g}, {:.4g}, {:.4g}) {:.2f} m away | att {:.4g} N.L {:.3f} r4y {:.3f} | adds ({:.4g}, {:.4g}, {:.4g}) before scaling",
+                    u[0] & 0xFFFFu, kT[((u[0] >> 16) & 3u) < 3 ? ((u[0] >> 16) & 3u) : 0], u[1], f[0], f[1], f[2], f[3], att, ndl, f[7], f[4], f[5], f[6]);
+            }
+        }
+
         void LogLampDump(const std::uint32_t* d)
         {
+            LogLampPassCentre();
             auto f = [&](int i) { float v; std::memcpy(&v, &d[i], 4); return v; };
             if (d[0] != 0x504D414Cu) {
-                REX::INFO("Starfield RT: [lamps] probe: not written");
+                REX::INFO("Starlight: [lamps] probe: not written");
                 return;
             }
-            REX::INFO("Starfield RT: [lamps] probe at the screen centre ({:.2f} m away, pixel light channels {:#x}): {} lamp(s) within 8 m",
+            REX::INFO("Starlight: [lamps] probe at the screen centre ({:.2f} m away, pixel light channels {:#x}): {} lamp(s) within 8 m",
                 f(3), d[2], d[1]);
             static constexpr const char* kType[3] = { "point", "box", "spot" };
-            for (std::uint32_t k = 0; k < d[1] && k < 40; ++k) {
-                const std::uint32_t* e = d + 16 + k * 20;  // 0.5.41: 80 bytes per lamp
+            for (std::uint32_t k = 0; k < d[1] && k < 32; ++k) {
+                const std::uint32_t* e = d + 16 + k * 24;  // 0.5.41: 80 bytes per lamp; 0.5.252: 96 (+ colour)
                 auto g = [&](int i) { float v; std::memcpy(&v, &e[i], 4); return v; };
                 const std::uint32_t type = (e[0] >> 16) & 3u;
-                REX::INFO("Starfield RT: [lamps]   #{} {} flags {:#x} ch {:#x} | dist {:.2f} att {:.4g} N.L {:.2f} lum {:.4g} cos(axis) {:.2f} | "
-                          "k {:.4g} near {:.2f} p {:.2f}/{:.2f} r4 {:.3f}/{:.3f} coneEnd {:.3f} | {}{}",
+                REX::INFO("Starlight: [lamps]   #{} {} flags {:#x} ch {:#x} | dist {:.2f} att {:.4g} N.L {:.2f} lum {:.4g} cos(axis) {:.2f} | "
+                          "k {:.4g} near {:.2f} p {:.2f}/{:.2f} r4 {:.3f}/{:.3f} coneEnd {:.3f} | colour ({:.4g}, {:.4g}, {:.4g}) | {}{}",
                     e[0] & 0xFFFFu, kType[type < 3 ? type : 0], e[1], e[2], g(10), g(11), g(12), g(13), g(14), g(3), g(4), g(5), g(6),
-                    g(7), g(8), g(9), (static_cast<int>(g(15)) & 1) ? "noInvSq " : "", (static_cast<int>(g(15)) & 2) ? "game-shadowed" : "");
+                    g(7), g(8), g(9), g(20), g(21), g(22), (static_cast<int>(g(15)) & 1) ? "noInvSq " : "", (static_cast<int>(g(15)) & 2) ? "game-shadowed" : (static_cast<int>(g(15)) & 16) ? "FLASHLIGHT (camera lamp: RT shadows)" : "");
                 if (g(11) > 0.0f) {
                     if (g(16) < 0.0f) {
-                        REX::INFO("Starfield RT: [lamps]       shadow ray ({:.2f} m): reaches the lamp", g(19));
+                        REX::INFO("Starlight: [lamps]       shadow ray ({:.2f} m): reaches the lamp", g(19));
                     } else {
-                        REX::INFO("Starfield RT: [lamps]       shadow ray ({:.2f} m): BLOCKED at {:.2f} m by instance {} (LOD dword {:#x}: family {}, material {})",
+                        REX::INFO("Starlight: [lamps]       shadow ray ({:.2f} m): BLOCKED at {:.2f} m by instance {} (LOD dword {:#x}: family {}, material {})",
                             g(19), g(16), e[17], e[18], e[18] & 0x1Fu, (e[18] >> 13) & 0x7FFFu);
                     }
                     const int fl = static_cast<int>(g(15));  // 0.5.230: the near-lamp stretch, alpha-tested surfaces only
                     if (fl & 4) {
-                        REX::INFO("Starfield RT: [lamps]       near-lamp stretch {:.2f}-{:.2f} m (grates, fences): {}", g(19),
+                        REX::INFO("Starlight: [lamps]       near-lamp stretch {:.2f}-{:.2f} m (grates, fences): {}", g(19),
                             g(10) - (std::max)(0.3f, g(3) + 0.1f), (fl & 8) ? "BLOCKED by an alpha-tested surface" : "clear");
                     } else {
-                        REX::INFO("Starfield RT: [lamps]       no near-lamp stretch (the shadow ray already runs to {:.2f} m of {:.2f})", g(19), g(10));
+                        REX::INFO("Starlight: [lamps]       no near-lamp stretch (the shadow ray already runs to {:.2f} m of {:.2f})", g(19), g(10));
                     }
                 }
             }
@@ -248,7 +291,7 @@ namespace rt
         {
             auto f = [&](const std::uint32_t* p, int i) { float v; std::memcpy(&v, &p[i], 4); return v; };
             if (d[0] != 0x59524947u) {
-                REX::INFO("Starfield RT: [gi] probe: not written");
+                REX::INFO("Starlight: [gi] probe: not written");
                 return;
             }
             int hits = 0, back = 0, skippedRays = 0;
@@ -257,14 +300,14 @@ namespace rt
                 if (f(e, 0) >= 0.0f) { ++hits; if (!(e[1] & 1u)) ++back; }
                 if (e[1] >> 4) ++skippedRays;
             }
-            REX::INFO("Starfield RT: [gi] probe at the screen centre ({:.2f} m): G-buffer N.V {:.2f}{}; {} of 15 rays hit ({} on a back face), {} passed self-hits",
+            REX::INFO("Starlight: [gi] probe at the screen centre ({:.2f} m): G-buffer N.V {:.2f}{}; {} of 15 rays hit ({} on a back face), {} passed self-hits",
                 f(d, 2), f(d, 1), d[3] ? " (facing away: flipped)" : "", hits, back, skippedRays);
             for (int i = 0; i < 15; ++i) {
                 const std::uint32_t* e = d + 4 + i * 4;
                 if (f(e, 0) < 0.0f) {
-                    REX::INFO("Starfield RT: [gi]   ray {:2}: miss (dir.N {:.2f}, skipped {})", i, f(e, 3), e[1] >> 4);
+                    REX::INFO("Starlight: [gi]   ray {:2}: miss (dir.N {:.2f}, skipped {})", i, f(e, 3), e[1] >> 4);
                 } else {
-                    REX::INFO("Starfield RT: [gi]   ray {:2}: hit at {:.3f} m, {} face, hit group {}, instance {} (dir.N {:.2f}, skipped {})",
+                    REX::INFO("Starlight: [gi]   ray {:2}: hit at {:.3f} m, {} face, hit group {}, instance {} (dir.N {:.2f}, skipped {})",
                         i, f(e, 0), (e[1] & 1u) ? "front" : "back", (e[1] >> 1) & 7u, e[2], f(e, 3), e[1] >> 4);
                 }
             }
@@ -273,34 +316,34 @@ namespace rt
         void LogReflRayDump(const std::uint32_t* d)  // 0.5.74
         {
             if (d[0] != 0x444C4652u) {
-                REX::INFO("Starfield RT: [R] reflection ray at the crosshair: not traced this frame");
+                REX::INFO("Starlight: [R] reflection ray at the crosshair: not traced this frame");
                 return;
             }
             auto f = [&](int i) { float v; std::memcpy(&v, &d[i], 4); return v; };
             static const char* const kLookup[] = { "not tried", "off screen last frame", "on screen but unusable there (smoke/glass/metal)",
                                                    "on screen but at another distance (something else drawn there)" };  // 0.5.146: 3 with "our shading" = mismatch
-            REX::INFO("Starfield RT: [R] reflection ray at the crosshair (surface {:.2f} m away, roughness {:.3f}, weight {:.3f}): "
+            REX::INFO("Starlight: [R] reflection ray at the crosshair (surface {:.2f} m away, roughness {:.3f}, weight {:.3f}): "
                       "direction ({:.2f}, {:.2f}, {:.2f})", f(7), f(27), f(24), f(20), f(21), f(22));
             // 0.5.195: the nearest object hidden from reflection rays along the same ray (mask 0xF6), and whether it is in front.
             auto hidden = [&] {
                 if (!d[28]) {
-                    REX::INFO("Starfield RT: [R]   nothing hidden from reflection rays along this ray");
+                    REX::INFO("Starlight: [R]   nothing hidden from reflection rays along this ray");
                     return;
                 }
                 const bool inFront = !d[1] || f(30) < f(3);
-                REX::INFO("Starfield RT: [R]   hidden from reflection rays: instance {} at {:.2f} m (LOD dword {:#x}: family {}, material {}; hit group {}, {} face; "
+                REX::INFO("Starlight: [R]   hidden from reflection rays: instance {} at {:.2f} m (LOD dword {:#x}: family {}, material {}; hit group {}, {} face; "
                           "material flags +108 {:#x}, emission flags +16 {:#x}){}",
                     d[29], f(30), d[31], d[31] & 0x1Fu, (d[31] >> 13) & 0x7FFFu, d[32], d[33] ? "front" : "back", d[34], d[35],
                     inFront ? " -- IN FRONT of what the reflection shows" : "");
             };
             if (!d[1]) {
-                REX::INFO("Starfield RT: [R]   no hit; uses the game's probe ({:.3f}, {:.3f}, {:.3f})", f(16), f(17), f(18));
+                REX::INFO("Starlight: [R]   no hit; uses the game's probe ({:.3f}, {:.3f}, {:.3f})", f(16), f(17), f(18));
                 hidden();
                 return;
             }
-            REX::INFO("Starfield RT: [R]   hit instance {} at {:.2f} m, LOD dword {:#x} (family {}, material {}); colour from {} ({})",
+            REX::INFO("Starlight: [R]   hit instance {} at {:.2f} m, LOD dword {:#x} (family {}, material {}); colour from {} ({})",
                 d[2], f(3), d[4], d[4] & 0x1Fu, (d[4] >> 13) & 0x7FFFu, d[6] ? "THE SCREEN" : "OUR SHADING", d[6] ? "on screen, distance checked" : kLookup[(std::min)(d[5], 3u)]);
-            REX::INFO("Starfield RT: [R]   used HDR ({:.3f}, {:.3f}, {:.3f}); our shading HDR ({:.3f}, {:.3f}, {:.3f}); game probe ({:.3f}, {:.3f}, {:.3f})",
+            REX::INFO("Starlight: [R]   used HDR ({:.3f}, {:.3f}, {:.3f}); our shading HDR ({:.3f}, {:.3f}, {:.3f}); game probe ({:.3f}, {:.3f}, {:.3f})",
                 f(8), f(9), f(10), f(12), f(13), f(14), f(16), f(17), f(18));
             hidden();
         }
@@ -308,19 +351,19 @@ namespace rt
         void LogMainDump(const std::uint32_t* d)
         {
             if (d[0] != 0x504D444Du) {
-                REX::INFO("Starfield RT: [R] F8 dump: not written (reflection pass off or not in RT mode)");
+                REX::INFO("Starlight: [R] F8 dump: not written (reflection pass off or not in RT mode)");
                 return;
             }
             auto f = [&](int i) { float v; std::memcpy(&v, &d[i], 4); return v; };
-            REX::INFO("Starfield RT: [R] F8 dump (main reflections, screen centre): depth {:g}, G-buffer type word {:#x} (type {}), "
+            REX::INFO("Starlight: [R] F8 dump (main reflections, screen centre): depth {:g}, G-buffer type word {:#x} (type {}), "
                       "AO {:.3f} rough {:.3f} metal {:.3f} mat.w {:.3f}, RT {} (keep game value {}), k {:.3f}, N.V {:.3f}",
                 f(1), d[2], d[2] & 15u, f(3), f(4), f(5), f(6), (d[7] & 1u) ? "applied" : "NOT applied", (d[7] & 2u) ? "yes" : "no",
                 f(8), f(9));
-            REX::INFO("Starfield RT: [R]   weight ({:.3f}, {:.3f}, {:.3f}), game reflection ({:.4f}, {:.4f}, {:.4f}), albedo ({:.3f}, {:.3f}, {:.3f}), "
+            REX::INFO("Starlight: [R]   weight ({:.3f}, {:.3f}, {:.3f}), game reflection ({:.4f}, {:.4f}, {:.4f}), albedo ({:.3f}, {:.3f}, {:.3f}), "
                       "material index .z {:.4f} (x255 = {:.0f})", f(10), f(11), f(12), f(13), f(14), f(15), f(16), f(17), f(18), f(19), f(19) * 255.0f);
             // 0.3.5: the object under the crosshair (for decoding emission)
             if (d[24] == 0xFFFFFFFFu) {
-                REX::INFO("Starfield RT: [R]   crosshair ray: no hit");
+                REX::INFO("Starlight: [R]   crosshair ray: no hit");
                 return;
             }
             auto words = [&](int first, int count) {
@@ -328,13 +371,13 @@ namespace rt
                 for (int i = 0; i < count; ++i) s += std::format("{}{:08x}", i ? " " : "", d[first + i]);
                 return s;
             };
-            REX::INFO("Starfield RT: [R]   crosshair ray: instance {} mesh {} at {:.2f} m, LOD dword {:#x} (family {}, material {}), texture set {}",
+            REX::INFO("Starlight: [R]   crosshair ray: instance {} mesh {} at {:.2f} m, LOD dword {:#x} (family {}, material {}), texture set {}",
                 d[24], d[28], f(26), d[25], d[25] & 0x1Fu, (d[25] >> 13) & 0x7FFFu, d[27] == 0xFFFFFFFFu ? std::string("n/a") : std::to_string(d[27]));
             if ((d[25] & 0x1Fu) == 0) {
-                REX::INFO("Starfield RT: [R]   material entry: {}", words(32, 72));
-                if (d[27] != 0xFFFFFFFFu) REX::INFO("Starfield RT: [R]   texture set:    {}", words(104, 10));
+                REX::INFO("Starlight: [R]   material entry: {}", words(32, 72));
+                if (d[27] != 0xFFFFFFFFu) REX::INFO("Starlight: [R]   texture set:    {}", words(104, 10));
             } else {
-                REX::INFO("Starfield RT: [R]   (family {} materials are not in the standard table; dumping the scene table next frame)", d[25] & 0x1Fu);
+                REX::INFO("Starlight: [R]   (family {} materials are not in the standard table; dumping the scene table next frame)", d[25] & 0x1Fu);
                 RequestTableDump(d[25] & 0x1Fu, (d[25] >> 13) & 0x7FFFu);  // 0.5.111
             }
         }
@@ -420,7 +463,7 @@ namespace rt
             const int m = raw ? 1 : (MixedNow() ? 2 : 0);
             if (m != last) {
                 last = m;
-                REX::INFO("Starfield RT: [RR] raw mode {}", m == 1 ? "on: reflections and GI unfiltered, 1 sample per pixel (RR denoises)"
+                REX::INFO("Starlight: [RR] raw mode {}", m == 1 ? "on: reflections and GI unfiltered, 1 sample per pixel (RR denoises)"
                                                           : m == 2 ? "mixed: polished-surface reflections unfiltered (RR denoises), rough ones and GI filtered"
                                                                    : "off: our own temporal + spatial filters");
             }
@@ -492,34 +535,34 @@ namespace rt
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error)) ||
                 FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_sig)))) {
-                REX::WARN("Starfield RT: reflection root signature failed: {}", error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
+                REX::WARN("Starlight: reflection root signature failed: {}", error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
                 return false;
             }
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
             pd.pRootSignature = g_sig.Get();
             pd.CS = { g_RtReflectDebugCS, sizeof(g_RtReflectDebugCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_pso)))) {
-                REX::WARN("Starfield RT: reflection pipeline failed");
+                REX::WARN("Starlight: reflection pipeline failed");
                 return false;
             }
             pd.CS = { g_RtReflectResolveCS, sizeof(g_RtReflectResolveCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_resolvePso)))) {
-                REX::WARN("Starfield RT: reflection resolve pipeline failed");
+                REX::WARN("Starlight: reflection resolve pipeline failed");
                 return false;
             }
             pd.CS = { g_RtGlassCS, sizeof(g_RtGlassCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_glassPso)))) {
-                REX::WARN("Starfield RT: glass reflection pipeline failed (thin glass stays without RT reflections)");
+                REX::WARN("Starlight: glass reflection pipeline failed (thin glass stays without RT reflections)");
                 g_glassPso.Reset();
             }
             pd.CS = { g_RtGlassCompositeCS, sizeof(g_RtGlassCompositeCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_glassCompositePso)))) {
-                REX::WARN("Starfield RT: glass composite pipeline failed (thin glass stays without RT reflections)");
+                REX::WARN("Starlight: glass composite pipeline failed (thin glass stays without RT reflections)");
                 g_glassPso.Reset();
             }
             pd.CS = { g_RtGlassScoreCS, sizeof(g_RtGlassScoreCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_glassScorePso)))) {
-                REX::WARN("Starfield RT: glass score pipeline failed (thin glass runs without the smoke filter)");
+                REX::WARN("Starlight: glass score pipeline failed (thin glass runs without the smoke filter)");
                 g_glassScorePso.Reset();
             }
             {  // 0.3.0: GI (optional)
@@ -543,7 +586,7 @@ namespace rt
                 pd.CS = { g_RtRrGuidesCS, sizeof(g_RtRrGuidesCS) };
                 if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_rrPso)))) g_rrPso.Reset();
                 if (!ok) {
-                    REX::WARN("Starfield RT: GI pipeline failed (no RT GI)");
+                    REX::WARN("Starlight: GI pipeline failed (no RT GI)");
                     g_giTracePso.Reset();
                     g_giTemporalPso.Reset();
                     g_giResolvePso.Reset();
@@ -572,7 +615,7 @@ namespace rt
             } else {
                 g_queries.Reset();
             }
-            REX::INFO("Starfield RT: reflection pipeline created");
+            REX::INFO("Starlight: reflection pipeline created");
             return true;
         }
 
@@ -609,7 +652,7 @@ namespace rt
                 g_slotUsed[s] = false;
             }
             if (g_gpuN >= 600) {
-                REX::INFO("Starfield RT: PERF reflections ({}, {} frames): {:.2f} ms GPU", ReflectionDebugName(g_mode.load()), g_gpuN,
+                REX::INFO("Starlight: PERF reflections ({}, {} frames): {:.2f} ms GPU", ReflectionDebugName(g_mode.load()), g_gpuN,
                     g_gpuSum / g_gpuN);
                 g_gpuSum = 0.0;
                 g_gpuN = 0;
@@ -716,7 +759,7 @@ namespace rt
                 return "skipped: buffer allocation failed";
             }
             g_bufBytes = need;
-            REX::INFO("Starfield RT: reflection buffers {}x{} (2 x {:.1f} MB)", width, height, need / 1048576.0);
+            REX::INFO("Starlight: reflection buffers {}x{} (2 x {:.1f} MB)", width, height, need / 1048576.0);
         }
         // 0.3.4: the glossy-sample buffer also holds two history copies of the trace grid and last frame's camera
         // (trace samples at 0, history at cells*16 and cells*32, camera rows at cells*48).
@@ -735,7 +778,7 @@ namespace rt
                 return "skipped: glossy buffer allocation failed";
             }
             g_radBytes = radNeed;
-            REX::INFO("Starfield RT: glossy reflection buffer {}x{} ({:.1f} MB)", width, height, radNeed / 1048576.0);
+            REX::INFO("Starlight: glossy reflection buffer {}x{} ({:.1f} MB)", width, height, radNeed / 1048576.0);
         }
         g_reflAllocW = width;
         g_reflAllocH = height;
@@ -821,7 +864,7 @@ namespace rt
                 static const char* const kWhy[] = { "yes", "no: temporal accumulation off", "no: no camera history yet",
                     "no: last frame's image not captured (check '[GI] last-frame image capture')", "no: image size differs",
                     "no: image too old", "no" };
-                REX::INFO("Starfield RT: [R] on-screen reflection hits use last frame's image: {}", kWhy[state]);
+                REX::INFO("Starlight: [R] on-screen reflection hits use last frame's image: {}", kWhy[state]);
             }
         }
         list->SetComputeRootSignature(g_sig.Get());
@@ -1010,7 +1053,7 @@ namespace rt
             }
             g_giBufBytes = bufNeed;
             g_giHaveHistory = false;
-            REX::INFO("Starfield RT: [GI] buffers {}x{}, trace grid {}x{} ({:.1f} MB)", width, height, tw, th,
+            REX::INFO("Starlight: [GI] buffers {}x{}, trace grid {}x{} ({:.1f} MB)", width, height, tw, th,
                 (bufNeed + 2 * need) / 1048576.0);
         }
         g_giAllocW = width;
@@ -1169,14 +1212,14 @@ namespace rt
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
                 FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_thumbSig)))) {
-                REX::WARN("Starfield RT: [soak] thumbnail root signature failed: no event pictures or light watcher");
+                REX::WARN("Starlight: [soak] thumbnail root signature failed: no event pictures or light watcher");
                 return false;
             }
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
             pd.pRootSignature = g_thumbSig.Get();
             pd.CS = { g_SoakThumbCS, sizeof(g_SoakThumbCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_thumbPso)))) {
-                REX::WARN("Starfield RT: [soak] thumbnail pipeline unavailable: no event pictures or light watcher");
+                REX::WARN("Starlight: [soak] thumbnail pipeline unavailable: no event pictures or light watcher");
                 return false;
             }
             return true;
@@ -1306,7 +1349,7 @@ namespace rt
             }
             g_giPrevBytes = prevNeed;
             g_giPrevReadable = false;
-            REX::INFO("Starfield RT: [GI] last-frame image buffers {}x{} ({:.1f} MB)", width, height, (prevNeed + colorNeed) / 1048576.0);
+            REX::INFO("Starlight: [GI] last-frame image buffers {}x{} ({:.1f} MB)", width, height, (prevNeed + colorNeed) / 1048576.0);
         }
 
         D3D12_TEXTURE_COPY_LOCATION tex{};
@@ -1471,13 +1514,13 @@ namespace rt
                     return "skipped: guide texture allocation failed";
                 }
             }
-            g_rrTex[0]->SetName(L"StarfieldRT RR diffuse albedo");
-            g_rrTex[1]->SetName(L"StarfieldRT RR specular albedo");
-            g_rrTex[2]->SetName(L"StarfieldRT RR normal roughness");
-            g_rrTex[3]->SetName(L"StarfieldRT RR specular hit distance");
+            g_rrTex[0]->SetName(L"Starlight RR diffuse albedo");
+            g_rrTex[1]->SetName(L"Starlight RR specular albedo");
+            g_rrTex[2]->SetName(L"Starlight RR normal roughness");
+            g_rrTex[3]->SetName(L"Starlight RR specular hit distance");
             g_rrW = width;
             g_rrH = height;
-            REX::INFO("Starfield RT: [RR] guide images {}x{} ({:.1f} MB working buffer)", width, height, need / 1048576.0);
+            REX::INFO("Starlight: [RR] guide images {}x{} ({:.1f} MB working buffer)", width, height, need / 1048576.0);
         }
 
         const bool records = in.instances && in.lods && in.meshes && in.tints && in.indexPool && in.materials && in.textureSets;
@@ -1557,7 +1600,7 @@ namespace rt
             static int changes = 0;  // 0.5.26: the game alternates between several copies; log only the first few
             if (++changes <= 4) {
                 const D3D12_RESOURCE_DESC d = tex->GetDesc();
-                REX::INFO("Starfield RT: [RR] colour-before-transparency source {:p}: {}x{} format {} mips {}", static_cast<void*>(tex),
+                REX::INFO("Starlight: [RR] colour-before-transparency source {:p}: {}x{} format {} mips {}", static_cast<void*>(tex),
                     d.Width, d.Height, static_cast<int>(d.Format), d.MipLevels);
             }
         }
@@ -1611,6 +1654,8 @@ namespace rt
         g_settings.glossStrength = (std::clamp)(strength, 0.5f, 3.0f);
     }
 
+    bool ToggleSkipFlashlight() { const bool v = !g_dlSkipFlashlight.load(); g_dlSkipFlashlight = v; return v; }  // 0.5.254
+
     int ToggleDirectLights()
     {
         const int next = g_dlMode.load() ? 0 : 1;
@@ -1641,17 +1686,28 @@ namespace rt
         const UINT pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
         const UINT tilesX = (width + 15) / 16, tilesY = (height + 15) / 16;
         const std::uint64_t need = std::uint64_t(pitch) * height, tilesNeed = std::uint64_t(tilesX) * tilesY * 528;  // 0.5.18: near + far lists per tile
-        if (need > g_dlBufBytes) {
+        if (need + 512 > g_dlBufBytes) {
             Retire(std::move(g_dlDiff));
             Retire(std::move(g_dlSpec));
-            if (!CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlDiff) ||
+            if (!CreateBuffer(device, need + 512, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlDiff) ||
                 !CreateBuffer(device, need, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, g_dlSpec)) {
                 g_dlDiff.Reset();
                 g_dlSpec.Reset();
                 g_dlBufBytes = 0;
                 return "skipped: buffer allocation failed";
             }
-            g_dlBufBytes = need;
+            g_dlBufBytes = need + 512;  // 0.5.255: + 256 B debug tail in g_dlDiff
+        }
+        g_dlDbgOff = need;
+        if (!g_dlDbgRb) {
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd{};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = 512;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_dlDbgRb));
         }
         if (tilesNeed > g_dlTilesBytes) {
             Retire(std::move(g_dlTiles));
@@ -1660,7 +1716,7 @@ namespace rt
                 return "skipped: buffer allocation failed";
             }
             g_dlTilesBytes = tilesNeed;
-            REX::INFO("Starfield RT: [lamps] buffers {}x{}, {}x{} tiles", width, height, tilesX, tilesY);
+            REX::INFO("Starlight: [lamps] buffers {}x{}, {}x{} tiles", width, height, tilesX, tilesY);
         }
 
         D3D12_TEXTURE_COPY_LOCATION t0{}, t1{}, f0{}, f1{};
@@ -1704,6 +1760,7 @@ namespace rt
         static_assert(sizeof(c) == 108);
         list->SetComputeRootSignature(g_sig.Get());
         c.flags |= BindLocalLights(list, in.perScene, in.tlas);
+        if (g_dlSkipFlashlight.load()) c.flags |= 1u << 23;  // 0.5.254: debug: no RT flashlight (Alt+Numpad 2)
         if (!(c.flags & 16u)) return "skipped: lamp list not usable";
         PushConstants(list, c);
         list->SetComputeRootConstantBufferView(1, in.perScene);
@@ -1745,6 +1802,7 @@ namespace rt
         }
         list->CopyTextureRegion(&t0, 0, 0, 0, &f0, nullptr);
         list->CopyTextureRegion(&t1, 0, 0, 0, &f1, nullptr);
+        if (g_dlDbgRb) list->CopyBufferRegion(g_dlDbgRb.Get(), 0, g_dlDiff.Get(), g_dlDbgOff, 512);  // 0.5.255
         {
             const D3D12_RESOURCE_BARRIER b[4] = {
                 Transition(g_dlDiff.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
@@ -1821,7 +1879,7 @@ namespace rt
             t.used[old] = false;
         }
         if (t.n >= 600) {
-            REX::INFO("Starfield RT: PERF {} ({} frames): {:.2f} ms GPU", kPassTimerNames[ch], t.n, t.sum / t.n);
+            REX::INFO("Starlight: PERF {} ({} frames): {:.2f} ms GPU", kPassTimerNames[ch], t.n, t.sum / t.n);
             t.sum = 0.0;
             t.n = 0;
         }
@@ -1923,7 +1981,7 @@ namespace rt
             if (perSceneNow && perSceneNow != in.perScene) ++stale;
             if (g_lastInAge > 1) ++oldInputs;  // 0.5.95: the reflection pass's inputs (G-buffer table) were from an earlier frame
             if (passes == 600) {
-                REX::INFO("Starfield RT: [G3] camera for thin glass (last 600 frames): this frame's found {} times; the reflection "
+                REX::INFO("Starlight: [G3] camera for thin glass (last 600 frames): this frame's found {} times; the reflection "
                           "pass's camera was from another frame {} times (those frames used this frame's instead); reflection-pass "
                           "inputs older than this frame {} times; last frame's image unusable for screen colours {} times",
                     found, stale, oldInputs, g_glassNoPrevImage);
@@ -1955,7 +2013,7 @@ namespace rt
                 return "skipped: buffer allocation failed";
             }
             g_glassBytes = need;
-            REX::INFO("Starfield RT: [G3] glass reflection buffer {}x{} ({:.1f} MB, with the per-object glass scores)", width, height, need / 1048576.0);
+            REX::INFO("Starlight: [G3] glass reflection buffer {}x{} ({:.1f} MB, with the per-object glass scores)", width, height, need / 1048576.0);
         }
 
         D3D12_TEXTURE_COPY_LOCATION tex{};

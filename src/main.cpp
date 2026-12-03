@@ -1,4 +1,4 @@
-// Starfield RT - Phase 0.
+// Starlight - Phase 0.
 // 0.1.1: found that passes record straight into D3D12 command lists (through Streamline).
 // 0.1.3: found that ShadowMaskRenderPass is a 64x64 depth-only caster mask, not the sun shadow mask.
 // 0.1.4: pass survey. Hooks Execute (vtable slot 7) of several candidate passes and logs what each
@@ -6,7 +6,7 @@
 //        size/format/states. Goal: find the screen-space buffers where sun shadowing and lighting land.
 // 0.1.5: optional PIX GPU capturer loading ([Debug] bLoadPixGpuCapturer) so PIX can attach.
 // 0.1.6: points PIX at the game window (SetGlobalTargetWindow) and adds an in-game hotkey
-//        (default F10) that takes a programmatic one-frame GPU capture to Documents\StarfieldRT Captures.
+//        (default F10) that takes a programmatic one-frame GPU capture to Documents\Starlight Captures.
 // 0.1.8: first write into the lighting: a checker pattern dispatched into the contact shadow mask
 //        right after TiledDeferredContactShadowsBlurY ([Debug] iMaskTest).
 // Read-only: nothing is written into the frame.
@@ -186,12 +186,12 @@ namespace
     void LoadPixGpuCapturer()
     {
         if (GetModuleHandleW(L"WinPixGpuCapturer.dll")) {
-            REX::INFO("Starfield RT: PIX GPU capturer already loaded");
+            REX::INFO("Starlight: PIX GPU capturer already loaded");
             return;
         }
         wchar_t programFiles[MAX_PATH]{};
         if (!GetEnvironmentVariableW(L"ProgramFiles", programFiles, MAX_PATH)) {
-            REX::WARN("Starfield RT: PIX capturer: %ProgramFiles% not set");
+            REX::WARN("Starlight: PIX capturer: %ProgramFiles% not set");
             return;
         }
         const std::filesystem::path pixRoot = std::filesystem::path(programFiles) / L"Microsoft PIX";
@@ -204,14 +204,14 @@ namespace
             }
         }
         if (newest.empty()) {
-            REX::WARN("Starfield RT: PIX capturer requested but no PIX install found under {}", pixRoot.string());
+            REX::WARN("Starlight: PIX capturer requested but no PIX install found under {}", pixRoot.string());
             return;
         }
         const auto dll = newest / L"WinPixGpuCapturer.dll";
         if (LoadLibraryW(dll.c_str())) {
-            REX::INFO("Starfield RT: loaded PIX GPU capturer from {} - attach PIX to Starfield.exe to capture", dll.string());
+            REX::INFO("Starlight: loaded PIX GPU capturer from {} - attach PIX to Starfield.exe to capture", dll.string());
         } else {
-            REX::WARN("Starfield RT: failed to load {} ({})", dll.string(), GetLastError());
+            REX::WARN("Starlight: failed to load {} ({})", dll.string(), GetLastError());
         }
     }
 
@@ -238,7 +238,7 @@ namespace
         if (HMODULE pix = GetModuleHandleW(L"WinPixGpuCapturer.dll")) {
             g_pixBegin = reinterpret_cast<PixBeginFn>(GetProcAddress(pix, "BeginProgrammaticGpuCapture"));
             g_pixEnd = reinterpret_cast<PixEndFn>(GetProcAddress(pix, "EndProgrammaticGpuCapture"));
-            REX::INFO("Starfield RT: PIX programmatic capture {} (press key {:#x} in-game)",
+            REX::INFO("Starlight: PIX programmatic capture {} (press key {:#x} in-game)",
                 g_pixBegin && g_pixEnd ? "available" : "unavailable", g_pixCaptureKey);
         }
     }
@@ -280,10 +280,10 @@ namespace
             wchar_t cls[128]{};
             GetClassNameW(hwnd, cls, 128);
             const HRESULT hr = setTarget(hwnd);
-            REX::INFO("Starfield RT: PIX target window {:p} class '{}' -> hr {:#x}", static_cast<void*>(hwnd),
+            REX::INFO("Starlight: PIX target window {:p} class '{}' -> hr {:#x}", static_cast<void*>(hwnd),
                 std::filesystem::path(cls).string(), static_cast<unsigned>(hr));
         } else {
-            REX::WARN("Starfield RT: could not set PIX target window (export {}, window {})", setTarget != nullptr,
+            REX::WARN("Starlight: could not set PIX target window (export {}, window {})", setTarget != nullptr,
                 hwnd != nullptr);
         }
     }
@@ -292,7 +292,7 @@ namespace
     {
         wchar_t profile[MAX_PATH]{};
         GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
-        const auto dir = std::filesystem::path(profile) / L"Documents" / L"StarfieldRT Captures";
+        const auto dir = std::filesystem::path(profile) / L"Documents" / L"Starlight Captures";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         SYSTEMTIME t{};
@@ -314,7 +314,7 @@ namespace
         }
         if (framesLeft > 0 && --framesLeft == 0) {
             const HRESULT hr = g_pixEnd();
-            REX::INFO("Starfield RT: PIX capture ended (hr {:#x}) -> {}", static_cast<unsigned>(hr),
+            REX::INFO("Starlight: PIX capture ended (hr {:#x}) -> {}", static_cast<unsigned>(hr),
                 std::filesystem::path(path).string());
             framesLeft = -1;
         }
@@ -324,7 +324,7 @@ namespace
             params = {};
             params.fileName = path.c_str();
             const HRESULT hr = g_pixBegin(&params);
-            REX::INFO("Starfield RT: PIX capture begin (hr {:#x}) -> {}", static_cast<unsigned>(hr),
+            REX::INFO("Starlight: PIX capture begin (hr {:#x}) -> {}", static_cast<unsigned>(hr),
                 std::filesystem::path(path).string());
             framesLeft = SUCCEEDED(hr) ? kCaptureFrames : -1;
         }
@@ -410,7 +410,7 @@ namespace
                         bool open = false;
                         if (!MenuOpenGuarded(ui, &names[i], open)) {
                             g_menuCheckBroken = true;
-                            REX::WARN("Starfield RT: [soak] the menu check failed; menus aren't tracked from now on");
+                            REX::WARN("Starlight: [soak] the menu check failed; menus aren't tracked from now on");
                             break;
                         }
                         if (open) g.menus += (g.menus.empty() ? "" : ", ") + std::string(kMenus[i]);
@@ -443,7 +443,7 @@ namespace
         g_hideGlassProbe = false;
         g_sharpGlass = false;
         g_skipThickGlassLayer = false;
-        REX::INFO("Starfield RT: baseline ({}): every effect off (reflections, GI, RT lamps, RT sun shadows, thin glass, glass tweaks), "
+        REX::INFO("Starlight: baseline ({}): every effect off (reflections, GI, RT lamps, RT sun shadows, thin glass, glass tweaks), "
                   "Ray Reconstruction paused", why);
     }
 
@@ -509,16 +509,16 @@ namespace
         g_appliedRefl = reflQuality;
         g_appliedShadow = shadowQuality;
         static constexpr const char* kLevel[6] = { "custom", "off", "low", "medium", "high", "ultra" };
-        REX::INFO("Starfield RT: quality ({}): reflections {} (on {}, 1 ray per {}x{}, length {}, hit shadows {}, characters {} within {}), "
+        REX::INFO("Starlight: quality ({}): reflections {} (on {}, 1 ray per {}x{}, length {}, hit shadows {}, characters {} within {}), "
                   "GI 1 cell per {}x{} with {} ray(s), lamp shadows {}, shadows {} (mode {}, {} rays, length {}), RT scene range {}", source,
             kLevel[reflQuality + 1], refl.startOn, refl.traceScale, refl.traceScale, refl.maxDistance, refl.hitShadows, blas.skinSlots,
             blas.skinRadius, refl.giTraceScale, refl.giTraceScale, refl.giRays, refl.localShadowRays, kLevel[shadowQuality + 1], sun.mode,
             sun.rays, sun.maxDistance, blas.tlasCullDistance);
-        REX::INFO("Starfield RT: RT scene: objects smaller than {:.4f} (radius / distance) left out", blas.tlasMinAngle);
+        REX::INFO("Starlight: RT scene: objects smaller than {:.4f} (radius / distance) left out", blas.tlasMinAngle);
         if (g_baselineOff.load() || g_masterOff.load()) ApplyBaselineOff(source);  // 0.5.28; 0.5.77: + F8 off
     }
 
-    // 0.2.36: Gameplay Options (StarfieldRT.esm). Its quest script copies the two options into these globals on every
+    // 0.2.36: Gameplay Options (Starlight.esm). Its quest script copies the two options into these globals on every
     // change and save load; the render thread reads them every 30 frames. An ini level of -1 (custom) ignores the menu.
     // 0.5.20: the two option globals are looked up on the game's main thread only (SFSE data-loaded message, then SFSE
     // tasks). Before, a render thread called TESForm::LookupByEditorID every 120 frames until it found them: it walked
@@ -536,9 +536,9 @@ namespace
         auto* rt = RE::TESForm::LookupByEditorID<RE::TESGlobal>("SFRT_RayTracing");
         auto* q = RE::TESForm::LookupByEditorID<RE::TESGlobal>("SFRT_RTQuality");
         if (rt) {
-            g_optQuality = q;  // may be missing with an older StarfieldRT.esm
+            g_optQuality = q;  // may be missing with an older Starlight.esm
             g_optRt = rt;
-            REX::INFO("Starfield RT: Gameplay Options found (StarfieldRT.esm, main thread): Ray Tracing {}, quality {}", rt->GetValue(),
+            REX::INFO("Starlight: Gameplay Options found (Starlight.esm, main thread): Ray Tracing {}, quality {}", rt->GetValue(),
                 q ? q->GetValue() : -1.0f);
         }
         g_optLookupQueued = false;
@@ -561,7 +561,7 @@ namespace
             }
             if (!reported && frame >= 3600) {
                 reported = true;
-                REX::INFO("Starfield RT: StarfieldRT.esm not active, no Gameplay Options switch (F8 and the ini only)");
+                REX::INFO("Starlight: Starlight.esm not active, no Gameplay Options switch (F8 and the ini only)");
             }
             return;
         }
@@ -569,7 +569,7 @@ namespace
         if (!(v >= -0.01f && v <= 1.01f) || std::abs(v - std::round(v)) > 0.01f) {
             if (!badValue) {
                 badValue = true;
-                REX::WARN("Starfield RT: Gameplay Options global holds {}, not 0 or 1; ignoring the menu", v);
+                REX::WARN("Starlight: Gameplay Options global holds {}, not 0 or 1; ignoring the menu", v);
             }
             return;
         }
@@ -587,18 +587,18 @@ namespace
         const int on = static_cast<int>(std::lround(v));
         if (on != last) {
             last = on;
-            REX::INFO("Starfield RT: Gameplay Options: Ray Tracing {}", on ? "On" : "Off");
+            REX::INFO("Starlight: Gameplay Options: Ray Tracing {}", on ? "On" : "Off");
             g_menuRtRequest = on;
         }
     }
     void LoadSettingsAndTools()
     {
-        const auto ini = (PluginDirectory() / L"StarfieldRT.ini").wstring();
+        const auto ini = (PluginDirectory() / L"Starlight.ini").wstring();
         const bool pix = GetPrivateProfileIntW(L"Debug", L"bLoadPixGpuCapturer", 0, ini.c_str()) != 0;
         g_pixCaptureKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iPixCaptureKey", 0, ini.c_str()));
         g_maskTestMode = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iMaskTest", 0, ini.c_str()));
         g_maskTestCell = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iMaskTestCell", 64, ini.c_str()));
-        REX::INFO("Starfield RT: settings bLoadPixGpuCapturer={} iPixCaptureKey={:#x} iMaskTest={} iMaskTestCell={}",
+        REX::INFO("Starlight: settings bLoadPixGpuCapturer={} iPixCaptureKey={:#x} iMaskTest={} iMaskTestCell={}",
             pix, g_pixCaptureKey, g_maskTestMode, g_maskTestCell);
         if (pix) {
             LoadPixGpuCapturer();
@@ -632,7 +632,7 @@ namespace
             GetPrivateProfileStringW(L"RT", L"fRtSettleSeconds", L"2", a, 32, ini.c_str());
             GetPrivateProfileStringW(L"RT", L"fRtFadeSeconds", L"1.5", b, 32, ini.c_str());
             rt::SetLoadTiming(static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
-            REX::INFO("Starfield RT: after a load: wait {} s once the scene is ready, then fade in over {} s", static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
+            REX::INFO("Starlight: after a load: wait {} s once the scene is ready, then fade in over {} s", static_cast<float>(_wtof(a)), static_cast<float>(_wtof(b)));
         }
         blas.alphaTest = GetPrivateProfileIntW(L"RT", L"bAlphaTest", 1, ini.c_str()) != 0;
         blas.glassSeparate = GetPrivateProfileIntW(L"RT", L"bGlassSeparate", 1, ini.c_str()) != 0;  // 0.2.44
@@ -664,13 +664,13 @@ namespace
         g_glassReflKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iGlassReflectionKey", VK_NUMPAD8, ini.c_str()));
         g_sharpGlass = GetPrivateProfileIntW(L"RT", L"bSharpGlass", 1, ini.c_str()) != 0;  // 0.2.42
         g_sharpGlassKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSharpGlassKey", VK_NUMPAD9, ini.c_str()));
-        REX::INFO("Starfield RT: settings bHideGameGlassReflections={} iGlassReflectionKey={:#x} bSharpGlass={} iSharpGlassKey={:#x}",
+        REX::INFO("Starlight: settings bHideGameGlassReflections={} iGlassReflectionKey={:#x} bSharpGlass={} iSharpGlassKey={:#x}",
             g_hideGlassProbe.load(), g_glassReflKey, g_sharpGlass.load(), g_sharpGlassKey);
         g_litTestKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iLitTestKey", 0, ini.c_str()));
         g_skipCycleKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iSkipPassKey", 0, ini.c_str()));
         rt::EnableDred(GetPrivateProfileIntW(L"Debug", L"bDred", 1, ini.c_str()) != 0);
         rt::timer::SetEnabled(GetPrivateProfileIntW(L"Debug", L"bProfiler", 1, ini.c_str()) != 0);
-        REX::INFO("Starfield RT: settings bSoftShadows={} iSunShadowRays={} fSunAngularRadiusDeg={} iSoftShadowMaxBlur={}",
+        REX::INFO("Starlight: settings bSoftShadows={} iSunShadowRays={} fSunAngularRadiusDeg={} iSoftShadowMaxBlur={}",
             sun.soft, sun.rays, sun.sunRadiusDeg, sun.maxBlurPx);
         g_baseSun = sun;
         g_sunToggleKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iSunToggleKey", VK_NUMPAD3, ini.c_str()));
@@ -692,7 +692,7 @@ namespace
             soak.thumbnails = GetPrivateProfileIntW(L"Soak", L"bSoakThumbnails", 1, ini.c_str()) != 0;  // 0.5.209
             soak.characterSizes = GetPrivateProfileIntW(L"Soak", L"bSoakCharacterSizes", 1, ini.c_str()) != 0;
             soak.gameState = GetPrivateProfileIntW(L"Soak", L"bSoakGameState", 1, ini.c_str()) != 0;
-            REX::INFO("Starfield RT: settings [Soak] bSoakMonitor={} iSoakSweepSeconds={} iSoakProbeGapSeconds={} fSoakPopStep={:.2f}",
+            REX::INFO("Starlight: settings [Soak] bSoakMonitor={} iSoakSweepSeconds={} iSoakProbeGapSeconds={} fSoakPopStep={:.2f}",
                 soak.enabled, soak.sweepSeconds, soak.probeGapSeconds, soak.popStep);
             if (soak.enabled) {
                 if (const auto dir = SFSE::log::log_directory()) rt::soak::Init(*dir, soak, ini);
@@ -713,7 +713,7 @@ namespace
             o.w = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayWidth", 620, ini.c_str()));
             o.h = static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"iOverlayHeight", 820, ini.c_str()));
             o.ini = ini;
-            REX::INFO("Starfield RT: settings [Overlay] bOverlay={} iOverlayKey={:#x} bOverlayStartVisible={} fOverlayOpacity={:.2f}",
+            REX::INFO("Starlight: settings [Overlay] bOverlay={} iOverlayKey={:#x} bOverlayStartVisible={} fOverlayOpacity={:.2f}",
                 o.enabled, o.key, o.startVisible, o.opacity);
         }
         g_reflectDebugKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionDebugKey", VK_NUMPAD0, ini.c_str()));
@@ -813,7 +813,7 @@ namespace
             g_rtLampKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iRTLampKey", VK_NUMPAD2, ini.c_str()));
             g_reflBrighterKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionBrighterKey", VK_ADD, ini.c_str()));
             g_reflDarkerKey = static_cast<int>(GetPrivateProfileIntW(L"Debug", L"iReflectionDarkerKey", VK_SUBTRACT, ini.c_str()));
-            REX::INFO("Starfield RT: settings iReflections={} fade {}..{} probe ambient {} sun {} ray length {}", refl.startOn,
+            REX::INFO("Starlight: settings iReflections={} fade {}..{} probe ambient {} sun {} ray length {}", refl.startOn,
                 refl.fadeStart, refl.fadeEnd, refl.probeAmbient, refl.sunIntensity, refl.maxDistance);
             g_baseRefl = refl;
         }
@@ -822,9 +822,9 @@ namespace
         g_baselineOff = GetPrivateProfileIntW(L"RT", L"bStartAllOff", 0, ini.c_str()) != 0;  // 0.5.28
         g_masterKey = static_cast<int>(GetPrivateProfileIntW(L"RT", L"iMasterToggleKey", VK_F8, ini.c_str()));  // 0.5.77
         ApplyQuality(reflQuality, shadowQuality, "ini");
-        REX::INFO("Starfield RT: settings iSunShadows={} iSunRayLength={} bias {} + {}/unit, iTlasMaxInstanceSize={}, bAlphaTest={}",
+        REX::INFO("Starlight: settings iSunShadows={} iSunRayLength={} bias {} + {}/unit, iTlasMaxInstanceSize={}, bAlphaTest={}",
             sun.mode, sun.maxDistance, sun.biasBase, sun.biasPerUnit, blas.tlasMaxExtent, blas.alphaTest);
-        REX::INFO("Starfield RT: settings bEnableBLAS={} iBlasBuildsPerFrame={} iBlasBudgetMB={} bEnableTLAS={} iTlasMaxInstances={}",
+        REX::INFO("Starlight: settings bEnableBLAS={} iBlasBuildsPerFrame={} iBlasBudgetMB={} bEnableTLAS={} iTlasMaxInstances={}",
             blas.enabled, blas.buildsPerFrame, blas.budgetMB, blas.tlasEnabled, blas.tlasMaxInstances);
     }
 
@@ -995,18 +995,18 @@ namespace
         }
         run += " | viewports:";
         for (const auto& v : t_passViewports) run += std::format(" ({:.0f},{:.0f} {:.0f}x{:.0f})", v.TopLeftX, v.TopLeftY, v.Width, v.Height);
-        REX::INFO("Starfield RT: [shadowmaps] emptied run {} (frame {}, thread {}):{}", n + 1, frame, GetCurrentThreadId(), run);
+        REX::INFO("Starlight: [shadowmaps] emptied run {} (frame {}, thread {}):{}", n + 1, frame, GetCurrentThreadId(), run);
         auto dump = [&](const char* where, D3D12_GPU_VIRTUAL_ADDRESS va, std::uint64_t size) {
             float rows[32]{};
             const std::uint32_t nRows = static_cast<std::uint32_t>((std::min<std::uint64_t>)(size / 16, 8));
             if (!nRows || !ReadRows(va, 0, nRows, rows)) {
-                REX::INFO("Starfield RT: [shadowmaps]   {} cbv {:#x} ({} B): not CPU-readable", where, va, size);
+                REX::INFO("Starlight: [shadowmaps]   {} cbv {:#x} ({} B): not CPU-readable", where, va, size);
                 return;
             }
             std::string line;
             for (std::uint32_t r = 0; r < nRows; ++r)
                 line += std::format(" [{:.4g} {:.4g} {:.4g} {:.4g}]", rows[r * 4], rows[r * 4 + 1], rows[r * 4 + 2], rows[r * 4 + 3]);
-            REX::INFO("Starfield RT: [shadowmaps]   {} cbv {:#x} ({} B):{}", where, va, size, line);
+            REX::INFO("Starlight: [shadowmaps]   {} cbv {:#x} ({} B):{}", where, va, size, line);
         };
         for (std::size_t i = 0; i < t_state.graphicsRootCbv.size(); ++i) {
             if (t_state.graphicsRootCbv[i]) dump(std::format("root param {}", i).c_str(), t_state.graphicsRootCbv[i], 256);
@@ -1145,6 +1145,35 @@ namespace
     std::atomic<bool> g_glassPausedLogged{ false };
     std::atomic<int> g_waterCubeLogged{ 0 };  // 0.5.234: diagnostics (water flicker)
     std::atomic<int> g_glassSlotLogged{ 0 };
+    // 0.5.260: heap ranges the water's tables covered, with the frame (the descriptor ring reuses slots after a few frames)
+    struct WaterSpan { std::uint32_t first, last; std::uint64_t frame; };
+    std::vector<WaterSpan> g_waterSpans;  // under g_waterTableLock
+    void NoteWaterSpan(std::uint32_t first, std::uint32_t count)
+    {
+        const std::uint64_t now = CurrentFrame();
+        std::lock_guard lock(g_waterTableLock);
+        std::erase_if(g_waterSpans, [&](const WaterSpan& s) { return s.frame + 4 < now; });
+        for (auto& s : g_waterSpans)
+            if (s.first == first) { s.frame = now; return; }
+        if (g_waterSpans.size() < 4096) g_waterSpans.push_back({ first, first + count - 1, now });
+    }
+    // 0.5.261: same frame only. 0.5.260 looked back 4 frames, but the game's descriptor ring hands a slot the water used
+    // two frames ago to the glass now, so the glass kept the game's cubemap for single frames: a blink (owner clip 22:25).
+    std::atomic<int> g_waterSkipLogged{ 0 };
+    bool WaterSlotRecent(std::uint32_t slot)
+    {
+        const std::uint64_t now = CurrentFrame();
+        std::lock_guard lock(g_waterTableLock);
+        bool same = false;
+        for (const auto& s : g_waterSpans) {
+            if (slot < s.first || slot > s.last || s.frame + 4 < now) continue;
+            if (g_waterSkipLogged.fetch_add(1) < 20)
+                REX::INFO("Starlight: [G2] glass slot {} is inside water span {}-{} from {} frame(s) ago{}", slot, s.first, s.last,
+                    now - s.frame, s.frame == now ? ": left alone" : ": swapped anyway");
+            if (s.frame == now) same = true;
+        }
+        return same;
+    }
     bool IsWaterTable(D3D12_GPU_DESCRIPTOR_HANDLE t)
     {
         std::lock_guard lock(g_waterTableLock);
@@ -1155,18 +1184,13 @@ namespace
     {
         constexpr std::uint32_t kProbeEntry = 7;
         if (IsWaterTable(table)) return;  // 0.5.233: shared with the water: keep its cubemap
-        if (g_lastWaterFrame.load(std::memory_order_relaxed) + 120 > CurrentFrame()) {  // 0.5.235: water on screen (2 s)
-            if (!g_glassPausedLogged.exchange(true))
-                REX::INFO("Starfield RT: [G2] glass cubemap swap paused while water is on screen (logged once)");
-            return;
-        }
         rt::BufferView v{};
         const bool found = rt::LookupGpuTableAny(table, kProbeEntry, v) && v.texture;
         const bool isArray = found && v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
         const bool isCube = found && v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBE;
         if (!isArray && !isCube) {
             if (g_glassSwapLogged.fetch_add(1) < 4) {
-                REX::WARN("Starfield RT: [G2] glass table {:#x} +7 is not a cube (texture {:p}, viewDim {}); left alone",
+                REX::WARN("Starlight: [G2] glass table {:#x} +7 is not a cube (texture {:p}, viewDim {}); left alone",
                     table.ptr, static_cast<void*>(v.texture), v.viewDim);
             }
             return;
@@ -1199,28 +1223,40 @@ namespace
             BlackCube b;  // committed resources start zeroed: black
             if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&b.res)))) {
-                REX::WARN("Starfield RT: [G2] black cube ({} slices, format {}) could not be created", slices, static_cast<int>(v.format));
+                REX::WARN("Starlight: [G2] black cube ({} slices, format {}) could not be created", slices, static_cast<int>(v.format));
                 return;
             }
-            b.res->SetName(L"StarfieldRT black cube");
+            b.res->SetName(L"Starlight black cube");
             b.slices = slices;
             b.format = v.format;
             b.array = isArray;
             g_blackCubes.push_back(std::move(b));  // kept for the session (a few bytes each)
             black = &g_blackCubes.back();
-            REX::INFO("Starfield RT: [G2] black {} created ({} slices, format {})", isArray ? "cube array" : "cube", slices,
+            REX::INFO("Starlight: [G2] black {} created ({} slices, format {})", isArray ? "cube array" : "cube", slices,
                 static_cast<int>(v.format));
         }
+        // 0.5.262: a glass material cube is blanked everywhere from now on, not only in the glass's own table: the swap at
+        // bind time missed single frames, and the glass blinked its baked reflection back (owner clips 22:25, 22:30).
+        if (isCube && !black->array) rt::AddCubeBlanking(v.texture, black->res.Get(), v.format);
         if (registerProbe && black->array && black->slices == slices) {
             g_cubeBlankProbe = v.texture;
             rt::SetCubemapBlanking(v.texture, black->res.Get(), v.format, slices);
-            REX::INFO("Starfield RT: [cubes] game reflection-probe array {:p} ({} slices, format {}) is blanked everywhere while RT reflections are on",
+            REX::INFO("Starlight: [cubes] game reflection-probe array {:p} ({} slices, format {}) is blanked everywhere while RT reflections are on",
                 static_cast<void*>(v.texture), slices, static_cast<int>(v.format));
+        }
+        // 0.5.260: the 0.5.235 pause (no glass swap for 2 s after any Water pass bind) came first, before the global blanking
+        // above was switched on. The game runs its Water pass whenever the cell has water, seen or not, so in such a cell
+        // the swap and the blanking never started: glass showed the game's cubemaps all session (owner probes 22:21, "0
+        // blanked"). Now only a slot a water table covered in the last few frames is left alone.
+        if (WaterSlotRecent(rt::HeapIndexOf(table) + kProbeEntry)) {
+            if (!g_glassPausedLogged.exchange(true))
+                REX::INFO("Starlight: [G2] glass cubemap slot shared with a water table: left alone (logged once)");
+            return;
         }
         D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
         if (!rt::GpuTableToCpu(table, kProbeEntry, cpu)) return;
         if (g_glassSlotLogged.fetch_add(1) < 40)  // 0.5.234: diagnostics (water flicker)
-            REX::INFO("Starfield RT: [G2] glass swap: table {:#x} +7 = heap slot {} ({})", table.ptr, rt::HeapIndexOf(table) + kProbeEntry,
+            REX::INFO("Starlight: [G2] glass swap: table {:#x} +7 = heap slot {} ({})", table.ptr, rt::HeapIndexOf(table) + kProbeEntry,
                 isArray ? "probe array" : "material cube");
         if (g_swapOriginals.size() >= 4096) g_swapOriginals.clear();
         g_swapOriginals[cpu.ptr] = SwapOriginal{ ComPtr<ID3D12Resource>(v.texture), v.format, isArray, slices };  // 0.5.233
@@ -1238,7 +1274,7 @@ namespace
         device->CreateShaderResourceView(black->res.Get(), &sd, cpu);
         const auto n = g_glassSwaps.fetch_add(1);
         if (n < 2 || n % 3600 == 0) {
-            REX::INFO("Starfield RT: [G2] glass probe reflection hidden (table {:#x}, heap index {}, {}, {} swaps so far)", table.ptr,
+            REX::INFO("Starlight: [G2] glass probe reflection hidden (table {:#x}, heap index {}, {}, {} swaps so far)", table.ptr,
                 rt::HeapIndexOf(table), isArray ? "probe array" : "material cube", n + 1);
         }
     }
@@ -1247,6 +1283,7 @@ namespace
     {
         if (mainWater) g_lastWaterFrame.store(CurrentFrame(), std::memory_order_relaxed);  // 0.5.235
         constexpr std::uint32_t kSpan = 32;
+        NoteWaterSpan(rt::HeapIndexOf(table), kSpan);  // 0.5.260
         D3D12_CPU_DESCRIPTOR_HANDLE cpu0{};
         if (!rt::GpuTableToCpu(table, 0, cpu0)) return;
         bool fresh = false;
@@ -1267,7 +1304,7 @@ namespace
             // 0.5.234: every cube the water's tables hold (first 60): slot, whether it is our black one.
             const bool cubeView = v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBE || v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
             if (cubeView && g_waterCubeLogged.fetch_add(1) < 60) {
-                REX::INFO("Starfield RT: [water] {} root {} table {:#x} (heap {}) +{} = heap slot {}: {} {}x{} x{}, {}",
+                REX::INFO("Starlight: [water] {} root {} table {:#x} (heap {}) +{} = heap slot {}: {} {}x{} x{}, {}",
                     compute ? "compute" : "graphics", rootIndex, table.ptr,
                     rt::HeapIndexOf(table), e, rt::HeapIndexOf(table) + e,
                     v.viewDim == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY ? "cube array" : "cube", v.texWidth, v.texHeight, v.texDepthOrArray,
@@ -1303,7 +1340,7 @@ namespace
             device->CreateShaderResourceView(res, &sd, cpu);
             const auto n = g_waterRestores.fetch_add(1);
             if (n < 4 || n % 3600 == 0) {
-                REX::INFO("Starfield RT: [water] gave the water its cubemap back (table {:#x} +{}, {}; {} so far)", table.ptr, e,
+                REX::INFO("Starlight: [water] gave the water its cubemap back (table {:#x} +{}, {}; {} so far)", table.ptr, e,
                     array ? "probe array" : "material cube", n + 1);
             }
         }
@@ -1335,7 +1372,7 @@ namespace
                 if (seen) continue;
                 g_cubeSurveySeen.push_back(key);
             }
-            REX::INFO("Starfield RT: [cubes] pass {} | {} root param {} table {:#x} (heap {}) +{}: {} {}x{} x{} slices, {} mips, format {}, texture {:p}",
+            REX::INFO("Starlight: [cubes] pass {} | {} root param {} table {:#x} (heap {}) +{}: {} {}x{} x{} slices, {} mips, format {}, texture {:p}",
                 t_curPass >= 0 ? g_passes[t_curPass].name : "(not a hooked pass)", compute ? "compute" : "graphics", index, h.ptr,
                 rt::HeapIndexOf(h), e, arr ? "cube array" : "cube", v.texWidth, v.texHeight, v.texDepthOrArray, v.texMips,
                 static_cast<int>(v.format), static_cast<void*>(v.texture));
@@ -1348,7 +1385,7 @@ namespace
             g_cubeSurveySeen.clear();
         }
         g_cubeSurveyUntil = CurrentFrame() + 3;
-        REX::INFO("Starfield RT: [cubes] cube survey armed for frames {}..{}", CurrentFrame(), CurrentFrame() + 3);
+        REX::INFO("Starlight: [cubes] cube survey armed for frames {}..{}", CurrentFrame(), CurrentFrame() + 3);
     }
     std::atomic<bool>  g_indirectSurveyRequest{ false };
     std::atomic<bool>  g_indirectSurveyDone{ false };
@@ -1362,26 +1399,26 @@ namespace
     void SurveyDraw(L* l, const char* kind, UINT count, UINT instances, const char* tag = "[R1] GatherIndirect")
     {
         const auto& s = StateFor(l);
-        REX::INFO("Starfield RT: {} {} {}x{} on list {:p}: {} RT(s), viewport {}x{}, DSV {}, pso {:p}", tag, kind, count, instances,
+        REX::INFO("Starlight: {} {} {}x{} on list {:p}: {} RT(s), viewport {}x{}, DSV {}, pso {:p}", tag, kind, count, instances,
             static_cast<void*>(l), s.rtvCount, s.viewport.Width, s.viewport.Height, s.hasDsv, static_cast<void*>(s.pso));
         for (std::uint32_t i = 0; i < s.rtvCount && i < s.rtvs.size(); ++i) {
             ID3D12Resource* res = nullptr;
             DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
             if (rt::LookupRtv(s.rtvs[i].ptr, res, fmt)) {
-                REX::INFO("Starfield RT: [R1]   RT{}: resource {:p} view fmt {} ({})", i, static_cast<void*>(res), static_cast<int>(fmt),
+                REX::INFO("Starlight: [R1]   RT{}: resource {:p} view fmt {} ({})", i, static_cast<void*>(res), static_cast<int>(fmt),
                     DescribeResource(res));
             } else {
-                REX::INFO("Starfield RT: [R1]   RT{}: handle {:#x} not tracked", i, s.rtvs[i].ptr);
+                REX::INFO("Starlight: [R1]   RT{}: handle {:#x} not tracked", i, s.rtvs[i].ptr);
             }
         }
-        REX::INFO("Starfield RT: [R1]   graphics root signature {:p}", static_cast<void*>(s.graphicsRootSig));
+        REX::INFO("Starlight: [R1]   graphics root signature {:p}", static_cast<void*>(s.graphicsRootSig));
         for (std::size_t p = 0; p < s.graphicsRootCbv.size(); ++p) {
-            if (s.graphicsRootCbv[p]) REX::INFO("Starfield RT: [R1]   root param {}: root CBV {:#x}", p, s.graphicsRootCbv[p]);
+            if (s.graphicsRootCbv[p]) REX::INFO("Starlight: [R1]   root param {}: root CBV {:#x}", p, s.graphicsRootCbv[p]);
         }
         for (std::size_t p = 0; p < s.graphicsTables.size(); ++p) {
             const auto t = s.graphicsTables[p];
             if (!t.ptr) continue;
-            REX::INFO("Starfield RT: [R1]   root param {}: table {:#x} (heap index {})", p, t.ptr, rt::HeapIndexOf(t));
+            REX::INFO("Starlight: [R1]   root param {}: table {:#x} (heap index {})", p, t.ptr, rt::HeapIndexOf(t));
             int blank = 0;
             for (std::uint32_t k = 0; k < 40 && blank < 6; ++k) {
                 rt::BufferView v{};
@@ -1391,12 +1428,12 @@ namespace
                 }
                 blank = 0;
                 if (v.texture) {
-                    REX::INFO("Starfield RT: [R1]     +{}: {} texture {:p} view fmt {} viewDim {} ({})", k, v.uav ? "UAV" : "SRV",
+                    REX::INFO("Starlight: [R1]     +{}: {} texture {:p} view fmt {} viewDim {} ({})", k, v.uav ? "UAV" : "SRV",
                         static_cast<void*>(v.texture), static_cast<int>(v.format), v.viewDim, DescribeView(v));
                 } else if (v.cbv) {
-                    REX::INFO("Starfield RT: [R1]     +{}: CBV {:#x} {} B", k, v.gpuva, v.sizeBytes);
+                    REX::INFO("Starlight: [R1]     +{}: CBV {:#x} {} B", k, v.gpuva, v.sizeBytes);
                 } else {
-                    REX::INFO("Starfield RT: [R1]     +{}: {} buffer {:p} {} B stride {}{}", k, v.uav ? "UAV" : "SRV",
+                    REX::INFO("Starlight: [R1]     +{}: {} buffer {:p} {} B stride {}{}", k, v.uav ? "UAV" : "SRV",
                         static_cast<void*>(v.resource), v.sizeBytes, v.stride, v.raw ? " raw" : "");
                 }
             }
@@ -1415,7 +1452,7 @@ namespace
         rt::BufferView v{};
         if (!rt::LookupGpuTableAny(table, kSceneEntry, v) || !v.texture || v.viewDim != D3D12_SRV_DIMENSION_TEXTURE2D) {
             if (g_sharpLogged.fetch_add(1) < 4) {
-                REX::WARN("Starfield RT: [glass] table {:#x} +15 is not a 2D texture (texture {:p}, viewDim {}); left alone", table.ptr,
+                REX::WARN("Starlight: [glass] table {:#x} +15 is not a 2D texture (texture {:p}, viewDim {}); left alone", table.ptr,
                     static_cast<void*>(v.texture), v.viewDim);
             }
             return;
@@ -1433,7 +1470,7 @@ namespace
         device->CreateShaderResourceView(v.texture, &sd, cpu);
         const auto n = g_sharpSwaps.fetch_add(1);
         if (n < 2 || n % 3600 == 0) {
-            REX::INFO("Starfield RT: [glass] view through glass sharpened ({}x{}, {} mips -> 1; {} so far)", v.texWidth, v.texHeight, v.texMips, n + 1);
+            REX::INFO("Starlight: [glass] view through glass sharpened ({}x{}, {} mips -> 1; {} so far)", v.texWidth, v.texHeight, v.texMips, n + 1);
         }
     }
 
@@ -1496,7 +1533,7 @@ namespace
                 static std::atomic<std::uint64_t> skipped{ 0 };
                 const auto n = skipped.fetch_add(1);
                 if (n < 2 || n % 3600 == 0) {
-                    REX::INFO("Starfield RT: thick-glass see-through layer skipped ({} draws in this batch, {} batches so far)", maxCount, n + 1);
+                    REX::INFO("Starlight: thick-glass see-through layer skipped ({} draws in this batch, {} batches so far)", maxCount, n + 1);
                 }
                 return;
             }
@@ -1504,7 +1541,7 @@ namespace
         if (t_glassDraws > 0) {
             --t_glassDraws;
             SurveyDraw(l, "ExecuteIndirect", maxCount, 0, t_glassPassName);
-            REX::INFO("Starfield RT: {}   command signature {:p}, args {:p} +{}, count buffer {:p}", t_glassPassName,
+            REX::INFO("Starlight: {}   command signature {:p}, args {:p} +{}, count buffer {:p}", t_glassPassName,
                 static_cast<void*>(sig), static_cast<void*>(args), argOffset, static_cast<void*>(count));
         }
         if (t_suppressDraws) return;
@@ -1574,14 +1611,14 @@ namespace
     // from the game's main thread through the SFSE task queue (hotkeys are polled on a render thread).
     void Announce(std::string_view what, std::string_view state, bool always = false)  // 0.5.156: always = even with bOnScreenMessages=0
     {
-        REX::INFO("Starfield RT: {} -> {}", what, state);
+        REX::INFO("Starlight: {} -> {}", what, state);
         rt::soak::Event("KEY", std::format("{} -> {}", what, state));  // 0.5.205
         rt::overlay::Notify(what == "Warning" ? "WARN" : "KEY", std::format("{}: {}", what, state));  // 0.5.206
         rt::overlay::NoteState(what, state);
         if (!g_onScreenMessages && !always) return;
         const auto* tasks = SFSE::GetTaskInterface();
         if (!tasks) return;
-        std::string text = std::format("Starfield RT - {}: {}", what, state);
+        std::string text = std::format("Starlight - {}: {}", what, state);  // 0.5.263: the mod's name (owner, 2026-12-02)
         tasks->AddTask([text = std::move(text)]() {
             // Same layout as CommonLibSF's RE::ShowHUDMessageEvent (0x18 B); its header doesn't compile on its own here.
             struct HudMessage { RE::BSFixedString text, sound; bool canThrottle, isWarning; };
@@ -1619,11 +1656,11 @@ namespace
                 g_waterSurveySeen.push_back(key);
             }
             if (v.texture) {
-                REX::INFO("Starfield RT: [water-survey] {} {} root {} +{}: {} texture dim {} view {} {}x{} x{} mips {} format {} ({:p})",
+                REX::INFO("Starlight: [water-survey] {} {} root {} +{}: {} texture dim {} view {} {}x{} x{} mips {} format {} ({:p})",
                     g_passes[t_curPass].name, compute ? "compute" : "graphics", index, e, v.uav ? "UAV" : "SRV", v.texDim, v.viewDim,
                     v.texWidth, v.texHeight, v.texDepthOrArray, v.texMips, static_cast<int>(v.format), res);
             } else if (v.cbv) {
-                REX::INFO("Starfield RT: [water-survey] {} {} root {} +{}: CBV {} B at {:#x}", g_passes[t_curPass].name,
+                REX::INFO("Starlight: [water-survey] {} {} root {} +{}: CBV {} B at {:#x}", g_passes[t_curPass].name,
                     compute ? "compute" : "graphics", index, e, v.sizeBytes, v.gpuva);
             }
         }
@@ -1689,7 +1726,7 @@ namespace
                         if (lastFrame.exchange(f) != f) perFrame = 0;
                         const int nth = perFrame.fetch_add(1) + 1;
                         if (rt::DirectLightsMode() != 0 && logged.fetch_add(1) < 120) {
-                            REX::INFO("Starfield RT: [lamps] capture frame {} #{}: records {:#x}, ranges {:#x}, table {:#x}, list {:p}, thread {}, game lamps {}",
+                            REX::INFO("Starlight: [lamps] capture frame {} #{}: records {:#x}, ranges {:#x}, table {:#x}, list {:p}, thread {}, game lamps {}",
                                 f, nth, c3.gpuva, c0.gpuva, h.ptr, static_cast<void*>(list), GetCurrentThreadId(),
                                 slot && switchOff ? "switched off" : "left on");
                         }
@@ -1744,7 +1781,7 @@ namespace
                     v[k].texture ? std::format("(tex {}x{})", v[k].texWidth, v[k].texHeight)
                                  : std::format("({} B, stride {})", v[k].sizeBytes, v[k].stride));
             }
-            REX::INFO("Starfield RT: [L] light table seen (lights at +{}, ranges at +{}, UAV width {}):{}", lightsAt, counts, uavWidth, s);
+            REX::INFO("Starlight: [L] light table seen (lights at +{}, ranges at +{}, UAV width {}):{}", lightsAt, counts, uavWidth, s);
         }
     }
 
@@ -1857,11 +1894,11 @@ namespace
         ID3D12CommandAllocator*    alloc = nullptr;
         ID3D12GraphicsCommandList* list = nullptr;
         if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc)))) {
-            REX::WARN("Starfield RT: CreateCommandAllocator failed");
+            REX::WARN("Starlight: CreateCommandAllocator failed");
             return false;
         }
         if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr, IID_PPV_ARGS(&list)))) {
-            REX::WARN("Starfield RT: CreateCommandList failed");
+            REX::WARN("Starlight: CreateCommandList failed");
             alloc->Release();
             return false;
         }
@@ -1870,7 +1907,7 @@ namespace
         const bool hasList4 = SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&list4))) && list4 &&
                               *reinterpret_cast<void***>(list4) == vtable;
         if (list4) list4->Release();
-        REX::INFO("Starfield RT: command list vtable {:p} in {} (List4 on same vtable: {})",
+        REX::INFO("Starlight: command list vtable {:p} in {} (List4 on same vtable: {})",
             static_cast<void*>(vtable), ModuleNameOf(vtable[0]), hasList4);
 
         struct Hook { std::size_t index; void* fn; bool needsList4; };
@@ -1905,7 +1942,7 @@ namespace
         list->Close();
         list->Release();
         alloc->Release();
-        REX::INFO("Starfield RT: command list hooks {}", ok ? "installed" : "partially failed");
+        REX::INFO("Starlight: command list hooks {}", ok ? "installed" : "partially failed");
         return ok;
     }
 
@@ -1924,19 +1961,19 @@ namespace
     {
         ID3D12Device5* device5 = nullptr;
         if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device5))) || !device5) {
-            REX::WARN("Starfield RT: ID3D12Device5 unavailable - DXR unsupported");
+            REX::WARN("Starlight: ID3D12Device5 unavailable - DXR unsupported");
             return false;
         }
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 opt5{};
         bool ok = false;
         if (SUCCEEDED(device5->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &opt5, sizeof(opt5)))) {
             ok = opt5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
-            REX::INFO("Starfield RT: device {:p} ({}), raytracing tier {}.{}", static_cast<void*>(device),
+            REX::INFO("Starlight: device {:p} ({}), raytracing tier {}.{}", static_cast<void*>(device),
                 ModuleNameOf(*reinterpret_cast<void**>(device)), static_cast<int>(opt5.RaytracingTier) / 10,
                 static_cast<int>(opt5.RaytracingTier) % 10);
         }
         device5->Release();
-        if (!ok) REX::WARN("Starfield RT: this GPU or driver has no DXR 1.1 ray tracing; every RT effect stays off");
+        if (!ok) REX::WARN("Starlight: this GPU or driver has no DXR 1.1 ray tracing; every RT effect stays off");
         return ok;
     }
 
@@ -1974,7 +2011,7 @@ namespace
         ID3DBlob* blob = nullptr;
         ID3DBlob* error = nullptr;
         if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error))) {
-            REX::WARN("Starfield RT: mask test root signature serialize failed: {}",
+            REX::WARN("Starlight: mask test root signature serialize failed: {}",
                 error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
             if (error) error->Release();
             return false;
@@ -1982,7 +2019,7 @@ namespace
         const HRESULT hrSig = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_maskTest.rootSig));
         blob->Release();
         if (FAILED(hrSig)) {
-            REX::WARN("Starfield RT: mask test CreateRootSignature failed ({:#x})", static_cast<unsigned>(hrSig));
+            REX::WARN("Starlight: mask test CreateRootSignature failed ({:#x})", static_cast<unsigned>(hrSig));
             return false;
         }
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
@@ -1990,11 +2027,11 @@ namespace
         pd.CS = { g_MaskTestPatternCS, sizeof(g_MaskTestPatternCS) };
         const HRESULT hrPso = device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_maskTest.pso));
         if (FAILED(hrPso)) {
-            REX::WARN("Starfield RT: mask test CreateComputePipelineState failed ({:#x})", static_cast<unsigned>(hrPso));
+            REX::WARN("Starlight: mask test CreateComputePipelineState failed ({:#x})", static_cast<unsigned>(hrPso));
             return false;
         }
         g_maskTest.descriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        REX::INFO("Starfield RT: mask test pipeline created (descriptor size {})", g_maskTest.descriptorSize);
+        REX::INFO("Starlight: mask test pipeline created (descriptor size {})", g_maskTest.descriptorSize);
         return true;
     }
 
@@ -2085,13 +2122,13 @@ namespace
     void ReadMeshRecords(const rt::BufferView& v)
     {
         if (!CpuReadable(v.resource)) {
-            REX::INFO("Starfield RT: mesh records are not CPU-readable ({}); a GPU readback will be needed", HeapTypeName(v.resource));
+            REX::INFO("Starlight: mesh records are not CPU-readable ({}); a GPU readback will be needed", HeapTypeName(v.resource));
             return;
         }
         void* base = nullptr;
         const D3D12_RANGE readRange{ 0, static_cast<SIZE_T>(v.gpuva - v.resource->GetGPUVirtualAddress() + v.sizeBytes) };
         if (FAILED(v.resource->Map(0, &readRange, &base)) || !base) {
-            REX::WARN("Starfield RT: Map of mesh records failed");
+            REX::WARN("Starlight: Map of mesh records failed");
             return;
         }
         const auto* recs = static_cast<const std::uint8_t*>(base) + (v.gpuva - v.resource->GetGPUVirtualAddress());
@@ -2119,7 +2156,7 @@ namespace
             indices += icount;
             maxVerts = (std::max)(maxVerts, vcount);
         }
-        REX::INFO("Starfield RT: mesh records: {} slots, {} in use ({} with positions in the pool, {} skinned), "
+        REX::INFO("Starlight: mesh records: {} slots, {} in use ({} with positions in the pool, {} skinned), "
                   "{} vertices / {} triangles total, largest mesh {} vertices",
             n, used, inPool, skinned, verts, indices / 3, maxVerts);
     }
@@ -2196,7 +2233,7 @@ namespace
                 g_camBuf.Reset();
                 return sceneVa;
             }
-            g_camBuf->SetName(L"StarfieldRT build camera");
+            g_camBuf->SetName(L"Starlight build camera");
             g_camMapped = static_cast<std::uint8_t*>(mapped);
         }
         const std::uint64_t slot = frame % 16;
@@ -2204,7 +2241,7 @@ namespace
         std::memcpy(g_camMapped + slot * 256, row, sizeof(row));
         const auto n = g_camReplaced.fetch_add(1);
         if (n < 5 || n % 600 == 0) {
-            REX::INFO("Starfield RT: [camera] RT build camera {} the player's view{} (main view ({:.1f}, {:.1f}, {:.1f}); "
+            REX::INFO("Starlight: [camera] RT build camera {} the player's view{} (main view ({:.1f}, {:.1f}, {:.1f}); "
                       "{} replacement(s) so far): using the main view's camera",
                 readable ? std::format("{:.0f} m away from", dist) : std::string("unreadable, so it can't be checked against"),
                 readable ? std::format(" (at ({:.1f}, {:.1f}, {:.1f}))", build[0], build[1], build[2]) : std::string(),
@@ -2237,7 +2274,7 @@ namespace
                 g_sceneTable = c.ptr;
                 static std::atomic<std::uint64_t> used{ 0 };
                 if (used.fetch_add(1) % 3600 == 0) {
-                    REX::INFO("Starfield RT: {}: using the scene table recently bound by another pass (heap index {})", where, rt::HeapIndexOf(c));
+                    REX::INFO("Starlight: {}: using the scene table recently bound by another pass (heap index {})", where, rt::HeapIndexOf(c));
                 }
                 return c;
             }
@@ -2246,7 +2283,7 @@ namespace
         static std::atomic<std::uint64_t> fallbacks{ 0 };
         const auto n = fallbacks.fetch_add(1);
         if (n < 3 || n % 3600 == 0) {
-            REX::INFO("Starfield RT: {}: root table 1 ({:#x}, heap index {}) is not the scene table; using the last valid one (heap index {}){}",
+            REX::INFO("Starlight: {}: root table 1 ({:#x}, heap index {}) is not the scene table; using the last valid one (heap index {}){}",
                 where, bound.ptr, rt::HeapIndexOf(bound), cached.ptr ? rt::HeapIndexOf(cached) : UINT32_MAX, cached.ptr ? "" : ": none seen yet");
             if (n == 0) rt::LogHeaps(bound.ptr);
         }
@@ -2257,29 +2294,29 @@ namespace
     {
         rt::LogDeviceHookStats();
         if (!rt::DeviceHooksReady()) {
-            REX::WARN("Starfield RT: scene resolution skipped: device hooks not installed");
+            REX::WARN("Starlight: scene resolution skipped: device hooks not installed");
             return;
         }
         const std::uint32_t tableIndex = rt::HeapIndexOf(table1);
-        REX::INFO("Starfield RT: global scene table at heap index {}", tableIndex);
+        REX::INFO("Starlight: global scene table at heap index {}", tableIndex);
         rt::BufferView pool{}, meshes{};
         for (const auto& t : kSceneTables) {
             rt::BufferView v{};
             if (!rt::LookupGpuTable(table1, t.offset, v) || !v.resource) {
-                REX::WARN("Starfield RT:   {:14s} (+{}): no buffer view tracked", t.name, t.offset);
+                REX::WARN("Starlight:   {:14s} (+{}): no buffer view tracked", t.name, t.offset);
                 continue;
             }
-            REX::INFO("Starfield RT:   {:14s} (+{}): resource {:p} gpuva {:#x} size {} stride {}{} heap {}{}", t.name, t.offset,
+            REX::INFO("Starlight:   {:14s} (+{}): resource {:p} gpuva {:#x} size {} stride {}{} heap {}{}", t.name, t.offset,
                 static_cast<void*>(v.resource), v.gpuva, v.sizeBytes, v.stride, v.raw ? " raw" : "", HeapTypeName(v.resource),
                 (t.expectStride && v.stride != t.expectStride) ? " (UNEXPECTED STRIDE)" : "");
             if (t.offset == 7) pool = v;
             if (t.offset == 5) meshes = v;
         }
         const std::uint32_t bindless = rt::CountBufferViews(table1, kBindlessFirst, kBindlessCount);
-        REX::INFO("Starfield RT: bindless geometry slots: {} of {} have buffer views", bindless, kBindlessCount);
+        REX::INFO("Starlight: bindless geometry slots: {} of {} have buffer views", bindless, kBindlessCount);
         rt::BufferView slot14{};
         if (rt::LookupHeapIndex(table1, kBindlessFirst + kPoolFirstSlot, slot14) && pool.resource) {
-            REX::INFO("Starfield RT: slot 14 -> resource {:p} gpuva {:#x} size {} ({} the pool, pool gpuva {:#x})",
+            REX::INFO("Starlight: slot 14 -> resource {:p} gpuva {:#x} size {} ({} the pool, pool gpuva {:#x})",
                 static_cast<void*>(slot14.resource), slot14.gpuva, slot14.sizeBytes,
                 slot14.resource == pool.resource ? "matches" : "does NOT match", pool.gpuva);
         }
@@ -2402,7 +2439,7 @@ namespace
             if (deg > 2.0f) {
                 g_sunJumps.fetch_add(1);
                 if (g_sunJumpsLogged.fetch_add(1) < 20) {
-                    REX::INFO("Starfield RT: [sun] frame {}: sun direction jumped {:.1f} deg: ({:.3f}, {:.3f}, {:.3f}) -> ({:.3f}, {:.3f}, {:.3f}), "
+                    REX::INFO("Starlight: [sun] frame {}: sun direction jumped {:.1f} deg: ({:.3f}, {:.3f}, {:.3f}) -> ({:.3f}, {:.3f}, {:.3f}), "
                               "elevation {:.1f} -> {:.1f} deg; camera-space light ({:.3f}, {:.3f}, {:.3f}); constants from {}",
                         frame, deg, g_lastSun[0], g_lastSun[1], g_lastSun[2], w[0], w[1], w[2], std::asin(g_lastSun[2]) * 57.29578f,
                         std::asin(w[2]) * 57.29578f, c[0], c[1], c[2], shared ? "another thread" : "this thread");
@@ -2412,7 +2449,7 @@ namespace
         std::memcpy(g_lastSun, w, sizeof(w));
         g_haveLastSun = true;
         if (frame % 600 == 0) {
-            REX::INFO("Starfield RT: [sun] last 600 frames: {} jump(s) over 2 deg, sun constants from another thread {} time(s), "
+            REX::INFO("Starlight: [sun] last 600 frames: {} jump(s) over 2 deg, sun constants from another thread {} time(s), "
                       "contact-shadow pass ran up to {} time(s) in one frame; sun now ({:.3f}, {:.3f}, {:.3f}), elevation {:.1f} deg",
                 g_sunJumps.exchange(0), g_sunShared.exchange(0), g_contactRunsMax.exchange(0), w[0], w[1], w[2], std::asin(w[2]) * 57.29578f);
         }
@@ -2422,7 +2459,7 @@ namespace
 
     void LogPass(std::size_t index, const PassObservation& o, const ListState& s, std::uint32_t seq)
     {
-        std::string line = std::format("Starfield RT: [{}] {} thread {}", seq, g_passes[index].name, GetCurrentThreadId());
+        std::string line = std::format("Starlight: [{}] {} thread {}", seq, g_passes[index].name, GetCurrentThreadId());
         if (o.draws) {
             line += std::format(" | {} draw(s), first {} {}x{}", o.draws, o.indexed ? "indexed" : "non-indexed", o.drawCount, o.drawInstances);
         }
@@ -2439,9 +2476,9 @@ namespace
         for (std::uint32_t i = 0; i < o.barrierCount; ++i) {
             const auto& b = o.barriers[i];
             if (b.uav) {
-                REX::INFO("Starfield RT:     UAV barrier  {:p} {}", static_cast<void*>(b.resource), DescribeResource(b.resource));
+                REX::INFO("Starlight:     UAV barrier  {:p} {}", static_cast<void*>(b.resource), DescribeResource(b.resource));
             } else {
-                REX::INFO("Starfield RT:     transition   {:p} {} : {} -> {}", static_cast<void*>(b.resource),
+                REX::INFO("Starlight:     transition   {:p} {} : {} -> {}", static_cast<void*>(b.resource),
                     DescribeResource(b.resource), StatesToString(b.before), StatesToString(b.after));
             }
         }
@@ -2454,7 +2491,7 @@ namespace
         for (auto& c : g_glassSurveyCount) c = 0;
         const int id = g_glassSurveyId.fetch_add(1) + 1;
         g_glassSurveyUntil = g_frameCounter.load() + 3;
-        REX::INFO("Starfield RT: [G1] glass survey #{} armed ({}) for frames {}..{}", id, why, g_frameCounter.load(), g_frameCounter.load() + 3);
+        REX::INFO("Starlight: [G1] glass survey #{} armed ({}) for frames {}..{}", id, why, g_frameCounter.load(), g_frameCounter.load() + 3);
     }
 
     // 0.5.156: start-up problems (no DXR 1.1, wrong Streamline files for Ray Reconstruction) are shown on screen once
@@ -2575,7 +2612,7 @@ namespace
                     }
                     rt::BufferView v34{};
                     const bool has34 = t_state.graphicsTables[1].ptr && rt::LookupGpuTable(t_state.graphicsTables[1], 34, v34);
-                    REX::INFO("Starfield RT: [G3] camera for thin glass: {} | composite CBVs:{} | table 1 +34: {}", kSrc[camSource],
+                    REX::INFO("Starlight: [G3] camera for thin glass: {} | composite CBVs:{} | table 1 +34: {}", kSrc[camSource],
                         cbvs.empty() ? " none" : cbvs, has34 ? std::format("{} B{}", v34.sizeBytes, v34.cbv ? " CBV" : "") : std::string("-"));
                 }
             }
@@ -2621,7 +2658,7 @@ namespace
                     static const char* capLast = nullptr;
                     if (cap != capLast) {
                         capLast = cap;
-                        REX::INFO("Starfield RT: [GI] last-frame image capture: {}", cap);
+                        REX::INFO("Starlight: [GI] last-frame image capture: {}", cap);
                     }
                     t_injecting = false;
                 }
@@ -2631,7 +2668,7 @@ namespace
             if (outcome != last || logged.fetch_add(1) % 3600 == 0) {
                 if (outcome != last) logged = 1;
                 last = outcome;
-                REX::INFO("Starfield RT: [G3] thin-glass reflections: {}", outcome);
+                REX::INFO("Starlight: [G3] thin-glass reflections: {}", outcome);
             }
             return r;
         }
@@ -2639,9 +2676,9 @@ namespace
             // 0.2.38 (G1): glass survey. Every execution is counted; inside an armed window the first 2 are dumped.
             const bool armed = g_listHooksReady && g_frameCounter.load() <= g_glassSurveyUntil.load();
             const int seen = g_glassSurveySeen[I].fetch_add(1);
-            if (seen == 0) REX::INFO("Starfield RT: [G1] {} executes (first time, frame {})", pass.name, g_frameCounter.load());
+            if (seen == 0) REX::INFO("Starlight: [G1] {} executes (first time, frame {})", pass.name, g_frameCounter.load());
             if (armed && g_glassSurveyCount[I].fetch_add(1) < 2) {
-                REX::INFO("Starfield RT: [G1] {} Execute (survey #{}, frame {}, thread {}, self {:p})", pass.name, g_glassSurveyId.load(),
+                REX::INFO("Starlight: [G1] {} Execute (survey #{}, frame {}, thread {}, self {:p})", pass.name, g_glassSurveyId.load(),
                     g_frameCounter.load(), GetCurrentThreadId(), self);
                 const char* prevName = t_glassPassName;
                 const int prevDraws = t_glassDraws;
@@ -2650,7 +2687,7 @@ namespace
                 t_glassPassName = tag;
                 t_glassDraws = 6;
                 const auto r = original(self, ctx, resources);
-                REX::INFO("Starfield RT: [G1] {} done ({} draw(s) not dumped beyond 6)", pass.name, t_glassDraws <= 0 ? "maybe" : "no");
+                REX::INFO("Starlight: [G1] {} done ({} draw(s) not dumped beyond 6)", pass.name, t_glassDraws <= 0 ? "maybe" : "no");
                 t_glassPassName = prevName;
                 t_glassDraws = prevDraws;
                 return r;
@@ -2664,7 +2701,7 @@ namespace
                                 (!g_indirectSurveyDone.exchange(true) || g_indirectSurveyRequest.exchange(false));
             static std::atomic<std::uint64_t> runs{ 0 };
             if (survey) {
-                REX::INFO("Starfield RT: [R1] GatherIndirect Execute #{} (self {:p})", runs.load(), self);
+                REX::INFO("Starlight: [R1] GatherIndirect Execute #{} (self {:p})", runs.load(), self);
             }
             runs.fetch_add(1);
             t_inGatherIndirect = true;
@@ -2695,7 +2732,7 @@ namespace
                                               : buildState == 1 ? "still being recorded"
                                               : buildState == 2 ? "recorded GPU work"
                                                                 : "finished, nothing recorded";
-                            REX::WARN("Starfield RT: [flicker] RT passes skipped, frame {}: {} (TLAS marked at frame {}; this frame's build: {}, on {} list; thread {})",
+                            REX::WARN("Starlight: [flicker] RT passes skipped, frame {}: {} (TLAS marked at frame {}; this frame's build: {}, on {} list; thread {})",
                                 now, sameList ? "TLAS on this list is too old" : "TLAS was built on a different command list", tf, build,
                                 g_buildList.load() == list ? "this" : "another", GetCurrentThreadId());
                         }
@@ -2739,10 +2776,10 @@ namespace
                         t_injecting = true;
                         g_rtRanFrame = now;  // 0.5.8
                         if (!(sameList && fresh) && g_rtIdleRuns.fetch_add(1) < 20) {
-                            REX::INFO("Starfield RT: [flicker] frame {}: ran on the unchanged TLAS (this frame's build recorded nothing)", now);
+                            REX::INFO("Starlight: [flicker] frame {}: ran on the unchanged TLAS (this frame's build recorded nothing)", now);
                         }
                         if (tf != now && g_rtStaleRuns.fetch_add(1) < 20) {
-                            REX::INFO("Starfield RT: [flicker] frame {}: ran on the TLAS from frame {} (same command list) instead of skipping", now, tf);
+                            REX::INFO("Starlight: [flicker] frame {}: ran on the TLAS from frame {} (same command list) instead of skipping", now, tf);
                         }
                         if (rt::ReflectionDebugMode() != 0) {
                             {
@@ -2792,14 +2829,14 @@ namespace
                             static const char* rrLast = nullptr;
                             if (rr != rrLast) {
                                 rrLast = rr;
-                                REX::INFO("Starfield RT: [RR] guide images: {}", rr);
+                                REX::INFO("Starlight: [RR] guide images: {}", rr);
                             }
                         }
                         if (std::string_view(lamps) == "applied") RestoreComputeState(list, t_state);
                         static const char* lampsLast = nullptr;
                         if (lamps != lampsLast) {
                             lampsLast = lamps;
-                            REX::INFO("Starfield RT: [lamps] RT lamps: {}", lamps);
+                            REX::INFO("Starlight: [lamps] RT lamps: {}", lamps);
                         }
                         t_injecting = false;
                         static std::atomic<int> giLogged{ 0 };
@@ -2807,7 +2844,7 @@ namespace
                         if (gi != giLast || giLogged.fetch_add(1) % 3600 == 0) {
                             if (gi != giLast) giLogged = 1;
                             giLast = gi;
-                            REX::INFO("Starfield RT: [GI] {}: {}", rt::GiModeName(rt::GiMode()), gi);
+                            REX::INFO("Starlight: [GI] {}: {}", rt::GiModeName(rt::GiMode()), gi);
                         }
                     }
                 }
@@ -2816,7 +2853,7 @@ namespace
                 const int mode = rt::ReflectionDebugMode();
                 if (lastMode.exchange(mode) != mode) logged = 0;
                 if (logged.fetch_add(1) < 3) {
-                    REX::INFO("Starfield RT: reflection debug ({}): {}", rt::ReflectionDebugName(mode), outcome);
+                    REX::INFO("Starlight: reflection debug ({}): {}", rt::ReflectionDebugName(mode), outcome);
                 }
             }
             return r;
@@ -2861,7 +2898,7 @@ namespace
             }
             static std::atomic<std::uint64_t> logged{ 0 };
             if (logged.fetch_add(1) % 3600 == 0) {
-                REX::INFO("Starfield RT: sun cascades: {} DSV(s) re-cleared to {} after ShadowMapInstance, {} with no known clear value "
+                REX::INFO("Starlight: sun cascades: {} DSV(s) re-cleared to {} after ShadowMapInstance, {} with no known clear value "
                           "(those keep the game's shadows)", cleared, value, unknown);
             }
             return r;
@@ -2896,12 +2933,12 @@ namespace
                     rt::soak::Count(rt::soak::kDarkFrame);  // 0.5.205
                     const std::uint32_t n = g_rtMissedFrames.fetch_add(1) + 1;
                     if (n <= 40) {
-                        REX::WARN("Starfield RT: [flicker] frame {} ended without RT GI/lamps/reflections (GatherIndirect {}, last RT pass frame {}, TLAS frame {}, thread {})",
+                        REX::WARN("Starlight: [flicker] frame {} ended without RT GI/lamps/reflections (GatherIndirect {}, last RT pass frame {}, TLAS frame {}, thread {})",
                             f, g_giExecFrame.load() == f ? "ran" : "did not run this frame", g_rtRanFrame.load(), g_tlasListFrame.load(), GetCurrentThreadId());
                     }
                 }
                 if (f % 600 == 599) {
-                    REX::INFO("Starfield RT: [flicker] totals at frame {}: {} frame(s) without RT lighting, {} saved by the one-frame TLAS lag",
+                    REX::INFO("Starlight: [flicker] totals at frame {}: {} frame(s) without RT lighting, {} saved by the one-frame TLAS lag",
                         f, g_rtMissedFrames.load(), g_rtStaleRuns.load());
                 }
             }
@@ -2912,7 +2949,7 @@ namespace
             // GI are paused, and with the probes blanked too, interiors had no reflection and lost light ("tram went dark").
             rt::EnableCubemapBlanking(g_hideGameCubemaps && rt::GetTlasAddress() != 0 && rt::ReflectionDebugMode() == 5 && !rt::SceneSettling() && rt::RtFadeIn() >= 1.0f);
             if (g_frameCounter.load() % 1800 == 900) {  // 0.5.229: which passes touch the game's reflection probes
-                REX::INFO("Starfield RT: [cubes] probe views so far: {} blanked, {} kept (GatherIndirect and water passes), {} of them while a water pass ran",
+                REX::INFO("Starlight: [cubes] probe views so far: {} blanked, {} kept (GatherIndirect and water passes), {} of them while a water pass ran",
                     rt::CubemapBlankCount(), rt::CubemapKeptCount(), g_waterProbeViews.load());
             }
             rt::timer::FrameTick(g_frameCounter.load(), rt::CurrentSunMode(), rt::SoftShadowsOn(), rt::AlphaTestOn());
@@ -2928,7 +2965,7 @@ namespace
             }
             if (g_frameCounter.load() % 600 == 300) {
                 rt::LogVram(GetEngineDevice(), "every 600 frames");  // 0.2.33
-                REX::INFO("Starfield RT: buffers held through descriptor slots: {}", rt::HeldBufferCount());  // 0.5.14
+                REX::INFO("Starlight: buffers held through descriptor slots: {}", rt::HeldBufferCount());  // 0.5.14
             }
             PollGameOptions(g_frameCounter.load());  // 0.2.36: in-game quality levels
             ShowStartupWarnings(g_frameCounter.load());  // 0.5.156
@@ -2951,7 +2988,7 @@ namespace
                         if (rt::CheckDeviceRemoved(GetEngineDevice())) break;
                     }
                 }).detach();
-                REX::INFO("Starfield RT: GPU crash watchdog started");
+                REX::INFO("Starlight: GPU crash watchdog started");
             });
             static bool toggleWasDown = false;  // live RT sun shadow on/off for same-view comparisons
             const bool toggleDown = g_sunToggleKey && (GetAsyncKeyState(g_sunToggleKey) & 0x8000) != 0;
@@ -3006,7 +3043,7 @@ namespace
                     g_hideGlassProbe = m.hideGlassProbe;
                     g_sharpGlass = m.sharpGlass;
                     g_skipThickGlassLayer = m.skipThickGlass;
-                    REX::INFO("Starfield RT: F8: effects restored (reflections {}, GI {}, RT lamps {}, sun shadows {}, thin glass {}, RR {})",
+                    REX::INFO("Starlight: F8: effects restored (reflections {}, GI {}, RT lamps {}, sun shadows {}, thin glass {}, RR {})",
                         m.refl, m.gi, m.lamps, m.sun, m.glass, m.rrPaused ? "paused" : "on");
                     Announce("All RT effects", "ON (reflections, GI, RT lamps, sun shadows, thin glass, Ray Reconstruction as before)");
                 }
@@ -3124,6 +3161,8 @@ namespace
             if (lampDown && !lampWasDown) {
                 if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {  // 0.5.23: Ctrl+Numpad 2 = RR colour-before-transparency guide
                     Announce("Ray Reconstruction smoke/glass guide", rt::ToggleColorBeforeTransparency() ? "on" : "off");
+                } else if (GetAsyncKeyState(VK_MENU) & 0x8000) {  // 0.5.254: Alt+Numpad 2 = RT flashlight off (debug)
+                    Announce("RT flashlight", rt::ToggleSkipFlashlight() ? "OFF (debug: the other RT lamps stay on)" : "on");
                 } else {
                     Announce("Lamps", rt::ToggleDirectLights() ? "ray traced (game lamps off)" : "game's own lamps");
                 }
@@ -3199,7 +3238,7 @@ namespace
             const bool litDown = g_litTestKey && (GetAsyncKeyState(g_litTestKey) & 0x8000) != 0;
             if (litDown && !litWasDown) {
                 const bool litOn = rt::ToggleLitTest();
-                REX::INFO("Starfield RT: lit test -> {} (mode {})", litOn ? "ON: RT forced fully lit, game sun shadow maps off" : "off",
+                REX::INFO("Starlight: lit test -> {} (mode {})", litOn ? "ON: RT forced fully lit, game sun shadow maps off" : "off",
                     rt::CurrentSunMode());
             }
             litWasDown = litDown;
@@ -3210,7 +3249,7 @@ namespace
                 int next = cur < 0 ? static_cast<int>(kFirstShadowCandidate) : cur + 1;
                 if (next >= static_cast<int>(kShadowCandidateEnd)) next = -1;
                 g_skipPass = next;
-                REX::INFO("Starfield RT: skip test -> {}", next < 0 ? "none" : g_passes[next].name);
+                REX::INFO("Starlight: skip test -> {}", next < 0 ? "none" : g_passes[next].name);
             }
             skipWasDown = skipDown;
         }
@@ -3268,7 +3307,7 @@ namespace
                 if (recorded) rt::MarkRecorded(t_state.list, rt::kMarkScene, frame);  // 0.5.203
                 g_buildState = recorded ? 2 : 3;
                 if (!recorded && rt::GetTlasAddress() && g_buildEmptyLogs.fetch_add(1) < 20) {
-                    REX::INFO("Starfield RT: [flicker] frame {}: RT build recorded no BLAS/TLAS work", frame);
+                    REX::INFO("Starlight: [flicker] frame {}: RT build recorded no BLAS/TLAS work", frame);
                 }
                 // 0.5.9: a build that recorded nothing leaves last frame's TLAS complete and unchanged, so it is still usable
                 // here (sun shadows) and for the lighting passes. Before, about 1 frame in 250 lost every RT effect this way.
@@ -3337,18 +3376,18 @@ namespace
                     g_sunSkipReason = sun;
                 }
                 if (g_sunLogged.fetch_add(1) < 4 || frame % 1800 == 0) {
-                    REX::INFO("Starfield RT: sun shadows (frame {}): {}", frame, sun);
+                    REX::INFO("Starlight: sun shadows (frame {}): {}", frame, sun);
                 }
                 if (frame % 600 == 0) {  // 0.5.160: skipped frames between the samples above
                     if (const std::uint32_t n = g_sunSkipped.exchange(0)) {
                         const char* why = g_sunSkipReason.load();
-                        REX::INFO("Starfield RT: sun shadows skipped on {} of the last 600 frames (last reason: {}); the game's own "
+                        REX::INFO("Starlight: sun shadows skipped on {} of the last 600 frames (last reason: {}); the game's own "
                                   "shadows stand in when that happens", n, why ? why : "?");
                     }
                 }
             }
             if (g_maskTestLogged.fetch_add(1) < 6) {
-                REX::INFO("Starfield RT: mask test after BlurY (list {:p}, dispatch {}x{}, table4 {:#x}): {}",
+                REX::INFO("Starlight: mask test after BlurY (list {:p}, dispatch {}x{}, table4 {:#x}): {}",
                     static_cast<void*>(t_state.list), t_state.lastDispatchX, t_state.lastDispatchY,
                     t_state.computeTables[kMaskTableParam].ptr, outcome);
             }
@@ -3384,7 +3423,7 @@ namespace
             auto& p = g_passes[i];
             auto** slot = reinterpret_cast<void**>(base + p.vtableRva + kExecuteSlot * sizeof(void*));
             if (*slot != reinterpret_cast<void*>(base + p.executeRva)) {
-                REX::WARN("Starfield RT: {} Execute slot mismatch; skipped", p.name);
+                REX::WARN("Starlight: {} Execute slot mismatch; skipped", p.name);
                 continue;
             }
             if (PatchPointer(slot, g_hookFns[i], &p.original)) {
@@ -3409,7 +3448,7 @@ namespace
                 }
             }
         }
-        REX::INFO("Starfield RT: pass survey hooks installed on {}/{} passes", installed, kPassCount);
+        REX::INFO("Starlight: pass survey hooks installed on {}/{} passes", installed, kPassCount);
     }
 }
 
@@ -3461,7 +3500,7 @@ namespace
         const std::string state = off ? "OFF (F8 turns it on)"
             : (rt::SceneLoading() || rt::SceneSettling()) ? "ON, scene loading (RT paused)"
             : rt::RtFadeIn() < 1.0f ? "ON, fading in" : rt::GetTlasAddress() ? "ON" : "ON, no RT scene yet";
-        r.push_back({ "Starfield RT", std::format("{}   RT {}", rt::soak::PluginVersion(), state) });
+        r.push_back({ "Starlight", std::format("{}   RT {}", rt::soak::PluginVersion(), state) });
         r.push_back({ "Quality", std::format("reflections {}, shadows {}", QualityName(g_appliedRefl), QualityName(g_appliedShadow)) });
         const int fg = rt::FrameGenMode();
         r.push_back({ "FPS", fps > 0.0 ? std::format("{:.0f} rendered ({:.1f} ms per frame){}", fps, 1000.0 / fps,
@@ -3564,16 +3603,16 @@ namespace
         return r;
     }
 
-    // 0.5.157: every game start overwrites "Starfield RT.log", so the previous run's log is moved to
-    // Logs\Starfield RT Logs\Starfield RT <end time>.log first. The newest 30 are kept. Runs before the logger opens.
+    // 0.5.157: every game start overwrites "Starlight.log", so the previous run's log is moved to
+    // Logs\Starlight Logs\Starlight <end time>.log first. The newest 30 are kept. Runs before the logger opens.
     void ArchivePreviousLog()
     {
         std::error_code ec;
         const auto dir = SFSE::log::log_directory();
         if (!dir) return;
-        const auto log = *dir / L"Starfield RT.log";
+        const auto log = *dir / L"Starlight.log";
         if (!std::filesystem::exists(log, ec) || std::filesystem::file_size(log, ec) == 0) return;
-        const auto archive = *dir / L"Starfield RT Logs";
+        const auto archive = *dir / L"Starlight Logs";
         std::filesystem::create_directories(archive, ec);
         HANDLE h = CreateFileW(log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         FILETIME ft{};
@@ -3583,13 +3622,13 @@ namespace
         CloseHandle(h);
         FILETIME local{};
         if (!got || !FileTimeToLocalFileTime(&ft, &local) || !FileTimeToSystemTime(&local, &st)) GetLocalTime(&st);
-        const auto name = std::format(L"Starfield RT {:04}-{:02}-{:02} {:02}.{:02}.{:02}.log", st.wYear, st.wMonth, st.wDay, st.wHour,
+        const auto name = std::format(L"Starlight {:04}-{:02}-{:02} {:02}.{:02}.{:02}.log", st.wYear, st.wMonth, st.wDay, st.wHour,
             st.wMinute, st.wSecond);
         std::filesystem::rename(log, archive / name, ec);
         if (ec) return;
         std::vector<std::filesystem::path> logs;
         for (const auto& e : std::filesystem::directory_iterator(archive, ec))
-            if (e.is_regular_file() && e.path().extension() == L".log" && e.path().filename().wstring().starts_with(L"Starfield RT "))
+            if (e.is_regular_file() && e.path().extension() == L".log" && e.path().filename().wstring().starts_with(L"Starlight "))
                 logs.push_back(e.path());  // 0.5.207: only the plugin's own logs (it deleted soak logs, which sort first)
         std::sort(logs.begin(), logs.end());  // the names sort by time
         for (std::size_t i = 0; i + 30 < logs.size(); ++i) std::filesystem::remove(logs[i], ec);
@@ -3603,15 +3642,15 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
     }
     ArchivePreviousLog();  // 0.5.157
     SFSE::Init(sfse);
-    REX::INFO("Starfield RT: loading");
+    REX::INFO("Starlight: loading");
     LoadSettingsAndTools();  // must run before the game creates its D3D12 device
     rt::InstallDeviceCreationHook();  // likewise: catches every descriptor the engine writes from startup
     // 0.4.11: Streamline hooks; 0.5.0: + DLSS Ray Reconstruction ([RT] bDLSSRayReconstruction)
     rt::InstallStreamlineLogging(GetPrivateProfileIntW(L"RT", L"bDLSSRayReconstruction", 0,
-        (PluginDirectory() / L"StarfieldRT.ini").wstring().c_str()) != 0);
-    rt::SetRrRaw(static_cast<int>(GetPrivateProfileIntW(L"RT", L"bRRRawMode", 2, (PluginDirectory() / L"StarfieldRT.ini").wstring().c_str())));  // 0.5.7; 0.5.149: 0/1/2
+        (PluginDirectory() / L"Starlight.ini").wstring().c_str()) != 0);
+    rt::SetRrRaw(static_cast<int>(GetPrivateProfileIntW(L"RT", L"bRRRawMode", 2, (PluginDirectory() / L"Starlight.ini").wstring().c_str())));  // 0.5.7; 0.5.149: 0/1/2
     rt::SetColorBeforeTransparency(GetPrivateProfileIntW(L"RT", L"bRRColorBeforeTransparency", 0,
-        (PluginDirectory() / L"StarfieldRT.ini").wstring().c_str()) != 0);  // 0.5.23
+        (PluginDirectory() / L"Starlight.ini").wstring().c_str()) != 0);  // 0.5.23
     InstallPassHooks();
     // 0.5.20: look up the Gameplay Options globals on the main thread once the game's data is loaded.
     if (const auto* messaging = SFSE::GetMessagingInterface()) {

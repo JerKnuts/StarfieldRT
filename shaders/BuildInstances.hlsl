@@ -72,6 +72,8 @@ RWByteAddressBuffer LodPrev : register(u5);
 // 0.5.216: LodPrev is 32 B per record; +16: the scene hold (AlphaTest bit 6): last traced mesh + 1, sticky kind (bit 0 effect,
 // bit 1 set, bits 8-15 frames the new kind has lasted), place hash, frames held on the old mesh.
 static const uint kHoldFrames = 120;   // keep the old mesh at most 2 s while the new one's BLAS is built
+// 0.5.244: a switch to another mesh that HAS a BLAS waits until the game has asked for it this many frames in a row.
+static const uint kSwapDwell = 30;
 static const uint kStickyFrames = 30;  // a change of kind (effect or not) must last 0.5 s
 
 // 0.5.205: soak monitor scene journal (AlphaTest bit 5). Per record (rigid, first 2^19) the last frame's state is kept in
@@ -339,7 +341,20 @@ void main(uint3 tid : SV_DispatchThreadID)
                 const uint4 hs = LodPrev.Load4(id * 32u + 16u);
                 const uint place = Pcg(asuint(int(round(t.x * 4.0f))) ^ Pcg(asuint(int(round(t.y * 4.0f))) ^ Pcg(asuint(int(round(t.z * 4.0f))))));
                 const bool same = hs.z == place;
-                if (valid && (blas.x | blas.y) != 0u)
+                // 0.5.244: detail-swap dwell. An object ~3 m away whose mesh the game swapped back and forth (record 62791,
+                // 1019 <-> 614) made a lamp shadow jump between two shapes ("freaking out", probes 20:53). The traced mesh
+                // now changes only after the game has asked for the other one kSwapDwell frames in a row (hs.w counts them;
+                // a request for the traced mesh again resets it), while the object stays at the same place.
+                const bool swapWait = same && hs.x != 0u && hs.x - 1u != useMesh && hs.x - 1u < MeshCount && hs.w + 1u < kSwapDwell;
+                const uint2 heldBlas = swapWait ? BlasAddr.Load2((hs.x - 1u) * 8) : uint2(0u, 0u);
+                if (valid && (blas.x | blas.y) != 0u && swapWait && (heldBlas.x | heldBlas.y) != 0u)
+                {
+                    useMesh = hs.x - 1u;
+                    blas = heldBlas;
+                    jMesh = useMesh;
+                    LodPrev.Store4(id * 32u + 16u, uint4(hs.x, hs.y, place, hs.w + 1u));
+                }
+                else if (valid && (blas.x | blas.y) != 0u)
                 {
                     LodPrev.Store4(id * 32u + 16u, uint4(useMesh + 1u, same ? hs.y : 0u, place, 0u));
                 }

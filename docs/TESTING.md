@@ -42,15 +42,15 @@ Saves 180-189 in `RT Clean` (made 2026-11-28) are RT01-RT10 in order. Make one s
 
 At each spot:
 
-1. Start the game, load the save and wait 10 seconds for RT to fade in. Restarting the game for each spot is fine (Starfield gets unreliable after many loads): since 0.5.157 each run's log is kept in `SFSE\Logs\Starfield RT Logs\`. Go through the spots in order, so the logs line up with RT01-RT10.
+1. Start the game, load the save and wait 10 seconds for RT to fade in. Restarting the game for each spot is fine (Starfield gets unreliable after many loads): since 0.5.157 each run's log is kept in `SFSE\Logs\Starlight Logs\`. Go through the spots in order, so the logs line up with RT01-RT10.
 2. Take a screenshot with RT on.
 3. Press **F8** (RT off) and take a screenshot. Press F8 again.
 4. Strafe left and right for 3 seconds. Note anything that pops, crawls or shifts.
 5. At RT01, RT03 and RT04, stand still for 15 seconds, so the log gets a `PERF` line for the spot.
 
-Save the screenshots as `<version>\RT01-on.png`, `RT01-off.png` and so on, in a folder such as `Pictures\Starfield RT Tests\`. After the run, tell the developer which spots looked different from the previous version. The developer reads the PERF lines from the log.
+Save the screenshots as `<version>\RT01-on.png`, `RT01-off.png` and so on, in a folder such as `Pictures\Starlight Tests\`. After the run, tell the developer which spots looked different from the previous version. The developer reads the PERF lines from the log.
 
-For a release run, also do the routine once at High and once at Ultra (Gameplay Options > Starfield RT > Ray Tracing Quality), with Frame Generation off.
+For a release run, also do the routine once at High and once at Ultra (Gameplay Options > Starlight > Ray Tracing Quality), with Frame Generation off.
 
 ## The soak run (0.5.205)
 
@@ -59,7 +59,7 @@ For the 0.6.0 gate: an hour of normal play on Ultra with the soak monitor on (`[
 1. Play normally: Neon, New Atlantis, outdoors, a few save/loads, fast travel, menus, photo mode, a screenshot, alt-tab. Half the time with Frame Generation on, half off.
 2. Stand still or walk slowly for a few seconds now and then, in places with lots of shadows: the pop watcher only judges frames where the screen holds still.
 3. Whenever you see something wrong (a pop, a flicker, a character shadow freaking out, a shadow from nothing), press **Alt+Numpad .** right away. Say what it was afterwards, with the time if you can.
-4. Afterwards, from the source folder: `py -3 tools\soak_report.py`. It reads the newest soak log and writes `Soak Report <time>.md` and `.html` next to it in `SFSE\Logs\Starfield RT Logs\`. Send the report path (and the soak log, if asked).
+4. Afterwards, from the source folder: `py -3 tools\soak_report.py`. It reads the newest soak log and writes `Soak Report <time>.md` and `.html` next to it in `SFSE\Logs\Starlight Logs\`. Send the report path (and the soak log, if asked).
 
 ## Record
 

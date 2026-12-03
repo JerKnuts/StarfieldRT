@@ -88,11 +88,11 @@ namespace rt
             desc.Desc_1_1 = { 13, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED };  // 0.5.136: was 12 (0.5.134 added u2 but not the count: no RT sun shadows)
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error))) {
-                REX::WARN("Starfield RT: sun shadow root signature: {}", error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
+                REX::WARN("Starlight: sun shadow root signature: {}", error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
                 return false;
             }
             if (FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_rootSig)))) {
-                REX::WARN("Starfield RT: sun shadow CreateRootSignature failed");
+                REX::WARN("Starlight: sun shadow CreateRootSignature failed");
                 return false;
             }
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
@@ -100,15 +100,15 @@ namespace rt
             pd.CS = { g_RtSunShadowCS, sizeof(g_RtSunShadowCS) };
             const HRESULT hr = device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_pso));
             if (FAILED(hr)) {
-                REX::WARN("Starfield RT: sun shadow pipeline failed ({:#x})", static_cast<unsigned>(hr));
+                REX::WARN("Starlight: sun shadow pipeline failed ({:#x})", static_cast<unsigned>(hr));
                 return false;
             }
             pd.CS = { g_RtSunDenoiseCS, sizeof(g_RtSunDenoiseCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_denoisePso)))) {
-                REX::WARN("Starfield RT: soft shadow filter pipeline failed; soft shadows disabled");
+                REX::WARN("Starlight: soft shadow filter pipeline failed; soft shadows disabled");
                 g_denoisePso.Reset();
             }
-            REX::INFO("Starfield RT: sun shadow pipeline created");
+            REX::INFO("Starlight: sun shadow pipeline created");
             return true;
         }
     }
@@ -187,14 +187,14 @@ namespace rt
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error)) ||
                 FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_probeSig)))) {
-                REX::WARN("Starfield RT: probe root signature failed");
+                REX::WARN("Starlight: probe root signature failed");
                 return false;
             }
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
             pd.pRootSignature = g_probeSig.Get();
             pd.CS = { g_RtProbeCS, sizeof(g_RtProbeCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_probePso)))) {
-                REX::WARN("Starfield RT: probe pipeline failed");
+                REX::WARN("Starlight: probe pipeline failed");
                 return false;
             }
             g_probeOut = MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -220,14 +220,14 @@ namespace rt
             auto f = [s](std::size_t o) { float v; std::memcpy(&v, s + o, 4); return v; };
             const std::uint32_t n = u(552);
             if (!n) return;
-            REX::INFO("Starfield RT: PROBE   {} sun ray met {} alpha-tested surface(s){}", where, n, n > 4 ? " (first 4 logged)" : "");
+            REX::INFO("Starlight: PROBE   {} sun ray met {} alpha-tested surface(s){}", where, n, n > 4 ? " (first 4 logged)" : "");
             for (std::uint32_t i = 0; i < (std::min)(n, 4u); ++i) {
                 const std::size_t c = 560 + i * 32;
                 const std::uint32_t last = u(c + 28);
                 const std::uint32_t tb = last & ~1u;
                 float t;
                 std::memcpy(&t, &tb, 4);
-                REX::INFO("Starfield RT: PROBE     inst {} type {} material {} mode {} tex {} threshold {:.3f} uv ({:.3f}, {:.3f}) alpha {:.3f} at {:.1f} m -> {}",
+                REX::INFO("Starlight: PROBE     inst {} type {} material {} mode {} tex {} threshold {:.3f} uv ({:.3f}, {:.3f}) alpha {:.3f} at {:.1f} m -> {}",
                     u(c), u(c + 4) & 0xFF, (u(c + 4) >> 8) & 0xFFFF, u(c + 4) >> 24, u(c + 8), f(c + 12), f(c + 16), f(c + 20), f(c + 24), t,
                     (last & 1u) ? "SOLID (blocks)" : "see-through");
             }
@@ -238,51 +238,51 @@ namespace rt
             auto u = [d](std::size_t o) { std::uint32_t v; std::memcpy(&v, d + o, 4); return v; };
             auto f = [d](std::size_t o) { float v; std::memcpy(&v, d + o, 4); return v; };
             if (u(0) != 0x52545052u) {
-                REX::WARN("Starfield RT: probe result not written");
+                REX::WARN("Starlight: probe result not written");
                 return;
             }
-            REX::INFO("Starfield RT: PROBE at screen centre: depth {:g} -> surface {:.2f} m away at world ({:.1f}, {:.1f}, {:.1f})",
+            REX::INFO("Starlight: PROBE at screen centre: depth {:g} -> surface {:.2f} m away at world ({:.1f}, {:.1f}, {:.1f})",
                 f(24), f(12), f(52), f(56), f(60));
             {
                 const float tx = f(292), ty = f(296), tz = f(300);
-                REX::INFO("Starfield RT: PROBE sun direction (to sun) ({:.3f}, {:.3f}, {:.3f}), elevation {:.1f} deg, azimuth {:.1f} deg | camera row16 ({:.3f}, {:.3f}, {:.3f})",
+                REX::INFO("Starlight: PROBE sun direction (to sun) ({:.3f}, {:.3f}, {:.3f}), elevation {:.1f} deg, azimuth {:.1f} deg | camera row16 ({:.3f}, {:.3f}, {:.3f})",
                     tx, ty, tz, std::asin(std::clamp(tz, -1.0f, 1.0f)) * 57.2958f, std::atan2(ty, tx) * 57.2958f, f(304), f(308), f(312));
             }
             if (u(4)) {
                 const float t = f(8), dist = f(12);
-                REX::INFO("Starfield RT: PROBE primary ray HIT instance {} (mesh {}, triangle {}) at {:.2f} m -> {}",
+                REX::INFO("Starlight: PROBE primary ray HIT instance {} (mesh {}, triangle {}) at {:.2f} m -> {}",
                     u(16), u(28), u(20), t, std::abs(t - dist) < (std::max)(0.05f, dist * 0.02f) ? "matches the depth buffer" :
                     (t < dist ? "IN FRONT of the visible surface (something invisible?)" : "behind the visible surface (visible mesh missing?)"));
-                REX::INFO("Starfield RT: PROBE   instance record: {}", Dwords(d + 64, 96));
-                REX::INFO("Starfield RT: PROBE   LOD entries:     {}", Dwords(d + 160, 80));
-                REX::INFO("Starfield RT: PROBE   mesh record:     {}", Dwords(d + 240, 52));
+                REX::INFO("Starlight: PROBE   instance record: {}", Dwords(d + 64, 96));
+                REX::INFO("Starlight: PROBE   LOD entries:     {}", Dwords(d + 160, 80));
+                REX::INFO("Starlight: PROBE   mesh record:     {}", Dwords(d + 240, 52));
             } else {
-                REX::INFO("Starfield RT: PROBE primary ray missed the TLAS (visible surface not in the TLAS)");
+                REX::INFO("Starlight: PROBE primary ray missed the TLAS (visible surface not in the TLAS)");
             }
             if (u(32)) {
                 if (VerboseLog()) WatchInstanceRecord(u(40));  // 0.5.172: watch this blocker in the TLAS build every frame
-                REX::INFO("Starfield RT: PROBE sun ray BLOCKED by instance {} (mesh {}, triangle {}) {:.2f} m from the surface, {} face, "
+                REX::INFO("Starlight: PROBE sun ray BLOCKED by instance {} (mesh {}, triangle {}) {:.2f} m from the surface, {} face, "
                           "{} tris, ~{:.1f} m across, placed at ({:.1f}, {:.1f}, {:.1f})",  // 0.5.58
                     u(40), u(48), u(44), f(36), u(316) ? "front" : "back", u(496 + 32) / 3,
                     f(496 + 48) * 32767.0f * ((u(416) & 0x40000000u) ? 2.0f : 1.0f) * f(320 + 44), f(320 + 32), f(320 + 36), f(320 + 40));
-                REX::INFO("Starfield RT: PROBE   instance record: {}", Dwords(d + 320, 96));
-                REX::INFO("Starfield RT: PROBE   LOD entries:     {}", Dwords(d + 416, 80));
-                REX::INFO("Starfield RT: PROBE   mesh record:     {}", Dwords(d + 496, 52));
+                REX::INFO("Starlight: PROBE   instance record: {}", Dwords(d + 320, 96));
+                REX::INFO("Starlight: PROBE   LOD entries:     {}", Dwords(d + 416, 80));
+                REX::INFO("Starlight: PROBE   mesh record:     {}", Dwords(d + 496, 52));
             } else {
-                REX::INFO("Starfield RT: PROBE sun ray reached the sun (no RT shadow here)");
+                REX::INFO("Starlight: PROBE sun ray reached the sun (no RT shadow here)");
             }
             if (u(1504))  // 0.5.141
-                REX::INFO("Starfield RT: PROBE   sun ray passes instance {} at {:.2f} m, masked out (mask 0x10: marked not drawn by the phantom detector, or a glowing card)",
+                REX::INFO("Starlight: PROBE   sun ray passes instance {} at {:.2f} m, masked out (mask 0x10: marked not drawn by the phantom detector, or a glowing card)",
                     u(1508), f(1512));
             LogCandidates(d, "centre");
             if (u(552)) {
-                REX::INFO("Starfield RT: PROBE   UV fetch debug: inst {} prim {} mesh {} firstIndex {} (vertex count {}, position handle {:#x}) "
+                REX::INFO("Starlight: PROBE   UV fetch debug: inst {} prim {} mesh {} firstIndex {} (vertex count {}, position handle {:#x}) "
                           "-> index window slot {} dword {:#010x} -> vertex indices {} {} {} | UV handle {:#x} -> raw UV words {:#010x} {:#010x} {:#010x}",
                     u(1440), u(1444), u(1448), u(1452), u(1492), u(1496), u(1484), u(1488), u(1456), u(1460), u(1464),
                     u(1468), u(1472), u(1476), u(1480));
             }
-            if (u(4)) REX::INFO("Starfield RT: PROBE   primary hit material: {}", Dwords(d + 704, 368));
-            if (u(32)) REX::INFO("Starfield RT: PROBE   sun blocker material: {}", Dwords(d + 1072, 368));
+            if (u(4)) REX::INFO("Starlight: PROBE   primary hit material: {}", Dwords(d + 704, 368));
+            if (u(32)) REX::INFO("Starlight: PROBE   sun blocker material: {}", Dwords(d + 1072, 368));
         }
 
         std::uint32_t Dw(const std::uint8_t* d, std::size_t o) { std::uint32_t v; std::memcpy(&v, d + o, 4); return v; }
@@ -337,9 +337,9 @@ namespace rt
                     LogCandidates(s, "grid");
                 }
             }
-            REX::INFO("Starfield RT: PROBE GRID {}x{}: {} surface samples, {} sun-blocked, {} primary misses, {} primary/depth mismatches ({} TLAS in front, {} TLAS behind), {} distinct instances",
+            REX::INFO("Starlight: PROBE GRID {}x{}: {} surface samples, {} sun-blocked, {} primary misses, {} primary/depth mismatches ({} TLAS in front, {} TLAS behind), {} distinct instances",
                 kGridX, kGridY, surfaces, shadowed, primaryMiss, mismatch, inFront, behind, by.size());
-            REX::INFO("Starfield RT: PROBE GRID alpha test: {} alpha-tested surfaces met, {} counted as solid", alphaSeen, alphaSolid);
+            REX::INFO("Starlight: PROBE GRID alpha test: {} alpha-tested surfaces met, {} counted as solid", alphaSeen, alphaSolid);
             {
                 int total = 0;
                 std::string list;
@@ -347,7 +347,7 @@ namespace rt
                     total += c;
                     if (list.size() < 400) list += std::format(" {}x{}", inst, c);
                 }
-                REX::INFO("Starfield RT: PROBE GRID masked-out blockers (0x10): {} lit samples would be shadowed by them:{}", total, list);
+                REX::INFO("Starlight: PROBE GRID masked-out blockers (0x10): {} lit samples would be shadowed by them:{}", total, list);
             }
             // Blockers that are never visible first: those are the suspects.
             std::vector<std::pair<std::uint32_t, Info>> list(by.begin(), by.end());
@@ -362,14 +362,14 @@ namespace rt
                 const std::uint8_t* r = e.rec;
                 const float meshScale = Fl(r, 176 + 48), instScale = Fl(r, 44);
                 const float extent = meshScale * 32767.0f * ((Dw(r, 176) & 0x40000000u) ? 2.0f : 1.0f) * instScale;
-                REX::INFO("Starfield RT: PROBE   {} inst {} mesh {} type {} material {} | visible {} blocks {} (front {} back {}, {:.1f}-{:.1f} m) | {} tris, ~{:.1f} m, at ({:.1f}, {:.1f}, {:.1f})",
+                REX::INFO("Starlight: PROBE   {} inst {} mesh {} type {} material {} | visible {} blocks {} (front {} back {}, {:.1f}-{:.1f} m) | {} tris, ~{:.1f} m, at ({:.1f}, {:.1f}, {:.1f})",
                     e.blocks && !e.visible ? "SUSPECT" : (e.visible ? "visible" : "-------"), inst, Dw(r, 96 + 4),
                     Dw(r, 96) & 0x1F, (Dw(r, 96) >> 13) & 0x7FFF,
                     e.visible, e.blocks, e.front, e.back, e.blocks ? e.minT : 0.0f, e.blocks ? e.maxT : 0.0f,
                     Dw(r, 176 + 32) / 3, extent, Fl(r, 32), Fl(r, 36), Fl(r, 40));
-                REX::INFO("Starfield RT: PROBE     inst {} | lod {} | mesh {}", Dwords(r, 96), Dwords(r + 96, 20), Dwords(r + 176, 52));
+                REX::INFO("Starlight: PROBE     inst {} | lod {} | mesh {}", Dwords(r, 96), Dwords(r + 96, 20), Dwords(r + 176, 52));
                 if (e.mat && ((Dw(r, 96) & 0x1F) == 0 || (Dw(r, 96) & 0x1F) == 3))
-                    REX::INFO("Starfield RT: PROBE     material {}", Dwords(e.mat, (Dw(r, 96) & 0x1F) == 0 ? 288 : 368));
+                    REX::INFO("Starlight: PROBE     material {}", Dwords(e.mat, (Dw(r, 96) & 0x1F) == 0 ? 288 : 368));
             }
         }
 
@@ -398,7 +398,7 @@ namespace rt
             if (g_probePendingFrame) return;
             if (!in.instances || !in.lods || !in.meshes) {
                 if (g_probeRequested.exchange(false))
-                    REX::WARN("Starfield RT: probe skipped: scene record buffers not resolved this frame");
+                    REX::WARN("Starlight: probe skipped: scene record buffers not resolved this frame");
                 return;
             }
             std::call_once(g_probeOnce, [device] { g_probeReady = CreateProbe(device); });
@@ -439,7 +439,7 @@ namespace rt
             b.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             list->ResourceBarrier(1, &b);
             g_probePendingFrame = in.frame;
-            if (req.kind == soak::kProbeUser) REX::INFO("Starfield RT: probe recorded (frame {}), result in ~5 frames", in.frame);
+            if (req.kind == soak::kProbeUser) REX::INFO("Starlight: probe recorded (frame {}), result in ~5 frames", in.frame);
         }
     }
 
@@ -550,7 +550,7 @@ namespace rt
                 }
                 const D3D12_RANGE nw{ 0, 0 };
                 slot.buf->Unmap(0, &nw);
-                REX::INFO("Starfield RT: [mask] frame {}: mode {}, {}x{} mask (RT pass {}x{}), shadowed {:.0f}% of the screen, lower-left {:.0f}% | {}",
+                REX::INFO("Starlight: [mask] frame {}: mode {}, {}x{} mask (RT pass {}x{}), shadowed {:.0f}% of the screen, lower-left {:.0f}% | {}",
                     slot.frame, slot.mode, slot.w, slot.h, slot.traceW, slot.traceH, total ? 100.0 * shadowed / total : 0.0,
                     llTotal ? 100.0 * llShadowed / llTotal : 0.0, map);
             }
@@ -565,7 +565,7 @@ namespace rt
         std::lock_guard g(lock);
         for (const char* w : seen) if (w == why) return;
         seen.push_back(why);
-        REX::INFO("Starfield RT: [mask] readback skipped: {}", why);
+        REX::INFO("Starlight: [mask] readback skipped: {}", why);
     }
 
     void SampleMask(ID3D12Device* device, ID3D12GraphicsCommandList* list, const SunShadowInputs& in)
@@ -582,7 +582,7 @@ namespace rt
             static bool warned = false;
             if (!warned) {
                 warned = true;
-                REX::INFO("Starfield RT: [mask] blur table +2 is not an 8-bit R8 2D texture (format {}): no readback", static_cast<int>(td.Format));
+                REX::INFO("Starlight: [mask] blur table +2 is not an 8-bit R8 2D texture (format {}): no readback", static_cast<int>(td.Format));
             }
             return;
         }
@@ -629,7 +629,7 @@ namespace rt
         slot->traceH = in.height;
         slot->mode = CurrentSunMode();
         if (g_maskSamples++ == 0)
-            REX::INFO("Starfield RT: [mask] first copy recorded at frame {} ({}x{}, format {})", in.frame, td.Width, td.Height, static_cast<int>(td.Format));
+            REX::INFO("Starlight: [mask] first copy recorded at frame {} ({}x{}, format {})", in.frame, td.Width, td.Height, static_cast<int>(td.Format));
     }
 
     // 0.5.205: soak monitor: the RT sun mask is copied every frame into a read-back ring and, once the GPU has finished that
@@ -704,7 +704,7 @@ namespace rt
                 slot->buf.Reset();
                 return;
             }
-            slot->buf->SetName(L"StarfieldRT soak mask read-back");
+            slot->buf->SetName(L"Starlight soak mask read-back");
         }
         D3D12_RESOURCE_BARRIER b{};
         b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -773,7 +773,7 @@ namespace rt
                 if (SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                         nullptr, IID_PPV_ARGS(&g_visBuffer)))) {
                     g_visBytes = need;
-                    REX::INFO("Starfield RT: soft shadow buffer {}x{} ({:.1f} MB)", in.width, in.height, need / 1048576.0);
+                    REX::INFO("Starlight: soft shadow buffer {}x{} ({:.1f} MB)", in.width, in.height, need / 1048576.0);
                 } else {
                     g_visBytes = 0;
                 }
@@ -828,7 +828,7 @@ namespace rt
                     IID_PPV_ARGS(&g_phantom)))) {
                 g_phantom.Reset();
             } else {
-                g_phantom->SetName(L"StarfieldRT phantom detector");
+                g_phantom->SetName(L"Starlight phantom detector");
             }
         }
         if (g_phantom && g_settings.phantomDetect) {

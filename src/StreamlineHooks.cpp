@@ -128,7 +128,7 @@ namespace rt
             else if (problem.empty()) problem = "nvngx_dlssd.dll is missing";
             char narrow[MAX_PATH * 3]{};
             WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, narrow, sizeof(narrow), nullptr, nullptr);
-            REX::INFO("Starfield RT: [SL] Streamline files in {}:{}", narrow, versions);
+            REX::INFO("Starlight: [SL] Streamline files in {}:{}", narrow, versions);
             if (problem.empty() && haveRef && (ref[0] < 2 || (ref[0] == 2 && ref[1] < 14)))
                 problem = std::format("Streamline {}.{}.{} is too old (needs 2.14 or newer)", ref[0], ref[1], ref[2]);
             return problem;
@@ -269,7 +269,7 @@ namespace rt
                                      lower.find("ngx") != std::string::npos || lower.find("feature") != std::string::npos;
             static std::atomic<int> count{ 0 };
             if (interesting && count.fetch_add(1) < 400) {
-                REX::INFO("Starfield RT: [SL log {}] {}", type == sl::LogType::eError ? "error" : type == sl::LogType::eWarn ? "warn" : "info", m);
+                REX::INFO("Starlight: [SL log {}] {}", type == sl::LogType::eError ? "error" : type == sl::LogType::eWarn ? "warn" : "info", m);
             }
         }
 
@@ -281,7 +281,7 @@ namespace rt
                 for (uint32_t i = 0; pref.featuresToLoad && i < pref.numFeaturesToLoad; ++i) {
                     features += std::format("{}{} ({})", i ? ", " : "", pref.featuresToLoad[i], FeatureName(pref.featuresToLoad[i]));
                 }
-                REX::INFO("Starfield RT: [SL] slInit: sdk {:#x}, flags {:#x}, engine {}, application id {}, render API {}, {} plugin path(s), features: {}",
+                REX::INFO("Starlight: [SL] slInit: sdk {:#x}, flags {:#x}, engine {}, application id {}, render API {}, {} plugin path(s), features: {}",
                     sdkVersion, static_cast<uint64_t>(pref.flags), static_cast<int>(pref.engine), pref.applicationId,
                     static_cast<int>(pref.renderAPI), pref.numPathsToPlugins, features.empty() ? std::string("none") : features);
             }
@@ -300,12 +300,12 @@ namespace rt
                 // 0.5.31: reverted. Clearing the game's resource callbacks did not stop the main-menu crash, and with
                 // Streamline allocating on its own its plugin manager threw at start-up (0.5.29 / 0.5.30: Reflex lookups
                 // -> 24 eErrorInitNotCalled, then std::_Throw_Cpp_error inside sl::plugin_manager::PluginManager).
-                REX::INFO("Starfield RT: [SL] game resource callbacks: allocate {:p}, release {:p} (kept)",
+                REX::INFO("Starlight: [SL] game resource callbacks: allocate {:p}, release {:p} (kept)",
                     reinterpret_cast<void*>(pref.allocateCallback), reinterpret_cast<void*>(pref.releaseCallback));
                 // 0.5.2: no log-level / callback change any more: with the verbose level (0.5.1) Streamline threw an
                 // exception while loading its plugins (2.14.1 core with 2.2.0 plugins in this setup) and slInit failed.
                 const sl::Result r = g_slInit(p, sdkVersion);
-                REX::INFO("Starfield RT: [SL] slInit (+ DLSS-RR) -> {}", static_cast<int>(r));
+                REX::INFO("Starlight: [SL] slInit (+ DLSS-RR) -> {}", static_cast<int>(r));
                 // 0.5.25 unloaded RR again right here. 0.5.30: not during Streamline's own start-up any more: the game's
                 // Reflex lookups then failed (24) and Streamline's plugin manager threw (crash at start). RR is unloaded
                 // on the first slSetConstants instead (the game's Streamline thread, between frames), and loaded again
@@ -313,7 +313,7 @@ namespace rt
                 return r;
             }
             const sl::Result r = g_slInit(pref, sdkVersion);
-            REX::INFO("Starfield RT: [SL] slInit -> {}", static_cast<int>(r));
+            REX::INFO("Starlight: [SL] slInit -> {}", static_cast<int>(r));
             return r;
         }
 
@@ -332,7 +332,7 @@ namespace rt
                     desc = std::format("{}x{} format {} dim {} flags {:#x}", d.Width, d.Height, static_cast<int>(d.Format), static_cast<int>(d.Dimension),
                         static_cast<int>(d.Flags));
                 }
-                REX::INFO("Starfield RT: [SL] tag viewport {} {} ({}): {:p} {} state {:#x} lifecycle {} extent {},{} {}x{}",
+                REX::INFO("Starlight: [SL] tag viewport {} {} ({}): {:p} {} state {:#x} lifecycle {} extent {},{} {}x{}",
                     static_cast<uint32_t>(viewport), BufferName(t.type), t.type, native, desc, t.resource ? t.resource->state : 0u,
                     static_cast<int>(t.lifecycle), t.extent.left, t.extent.top, t.extent.width, t.extent.height);
             }
@@ -374,7 +374,7 @@ namespace rt
                             static bool logged = false;
                             if (!logged) {
                                 logged = true;
-                                REX::INFO("Starfield RT: [RR] colour before transparency: {} (source {}x{} format {}, input colour {}x{} format {})",
+                                REX::INFO("Starlight: [RR] colour before transparency: {} (source {}x{} format {}, input colour {}x{} format {})",
                                     cbt ? "tagged" : "NOT tagged, size or format differ", cd.Width, cd.Height, static_cast<int>(cd.Format),
                                     id.Width, id.Height, static_cast<int>(id.Format));
                             }
@@ -385,7 +385,7 @@ namespace rt
                         all.emplace_back(&vp.cbt, sl::kBufferTypeColorBeforeTransparency, sl::ResourceLifecycle::eValidUntilPresent, &ext);
                     }
                     const sl::Result r = g_slSetTag(viewport, all.data(), static_cast<uint32_t>(all.size()), cmd);
-                    if (!g_rrTagged) REX::INFO("Starfield RT: [RR] guide images tagged with the game's DLSS inputs ({}x{}) -> {}", w, h, static_cast<int>(r));
+                    if (!g_rrTagged) REX::INFO("Starlight: [RR] guide images tagged with the game's DLSS inputs ({}x{}) -> {}", w, h, static_cast<int>(r));
                     vp.tagged = r == sl::Result::eOk;
                     vp.tagTick = GetTickCount64();
                     g_rrTagged = vp.tagged;  // log only (last tagged viewport)
@@ -406,7 +406,7 @@ namespace rt
                     if (!b) continue;
                     in += std::format(" {{{:08x} v{}}}", b->structType.data1, b->structVersion);
                 }
-                REX::INFO("Starfield RT: [SL] slEvaluateFeature #{} {} ({}), frame {}, {} input(s):{}", n, feature, FeatureName(feature),
+                REX::INFO("Starlight: [SL] slEvaluateFeature #{} {} ({}), frame {}, {} input(s):{}", n, feature, FeatureName(feature),
                     static_cast<uint32_t>(frame), numInputs, in);
             }
             if (feature == sl::kFeatureDLSS) g_lastDlssEval = GetTickCount64();
@@ -433,7 +433,7 @@ namespace rt
                     const std::uint64_t now = GetTickCount64();
                     if (now - s_heldLog.load() > 5000) {
                         s_heldLog = now;
-                        REX::INFO("Starfield RT: [RR] held back ({}): DLSS Super Resolution", loadHold ? "scene loading" : "Frame Generation just switched");
+                        REX::INFO("Starlight: [RR] held back ({}): DLSS Super Resolution", loadHold ? "scene loading" : "Frame Generation just switched");
                         soak::Event("RR", std::format("held back ({}): DLSS Super Resolution", loadHold ? "scene loading" : "Frame Generation just switched"));
                     }
                 }
@@ -441,19 +441,19 @@ namespace rt
                     const sl::Result r = g_slEvaluateFeature(sl::kFeatureDLSS_RR, frame, inputs, numInputs, cmd);
                     if (r == sl::Result::eOk) {
                         if (g_rrState.exchange(1) != 1) {
-                            REX::INFO("Starfield RT: [RR] DLSS Ray Reconstruction is running in place of DLSS Super Resolution");
+                            REX::INFO("Starlight: [RR] DLSS Ray Reconstruction is running in place of DLSS Super Resolution");
                             soak::Event("RR", "DLSS Ray Reconstruction running");
                         }
                         return r;
                     }
                     static std::atomic<int> failed{ 0 };
                     if (failed.fetch_add(1) < 5) {
-                        REX::WARN("Starfield RT: [RR] DLSS-RR evaluate failed ({}): DLSS-SR this frame", static_cast<int>(r));
+                        REX::WARN("Starlight: [RR] DLSS-RR evaluate failed ({}): DLSS-SR this frame", static_cast<int>(r));
                         soak::Event("RR", std::format("DLSS-RR evaluate failed ({}): DLSS-SR this frame", static_cast<int>(r)));
                     }
                 }
                 if (g_rrState.exchange(0) != 0) {
-                    REX::INFO("Starfield RT: [RR] DLSS Super Resolution (RR not ready: options {}, tags {}, loaded {})",
+                    REX::INFO("Starlight: [RR] DLSS Super Resolution (RR not ready: options {}, tags {}, loaded {})",
                         g_rrOptionsOk, g_rrTagged, g_rrLoaded);
                     soak::Event("RR", std::format("DLSS Super Resolution (RR not ready: options {}, tags {}, loaded {})", g_rrOptionsOk, g_rrTagged, g_rrLoaded));
                 }
@@ -465,7 +465,7 @@ namespace rt
         {
             const uint64_t n = g_constCalls.fetch_add(1);
             if (n < 2 || n % 3600 == 0) {
-                REX::INFO("Starfield RT: [SL] slSetConstants #{} viewport {}: jitter ({:.3f}, {:.3f}), mvecScale ({:g}, {:g}), near {:g} far {:g} fov {:g} "
+                REX::INFO("Starlight: [SL] slSetConstants #{} viewport {}: jitter ({:.3f}, {:.3f}), mvecScale ({:g}, {:g}), near {:g} far {:g} fov {:g} "
                           "aspect {:g}, depthInverted {}, cameraMotionIncluded {}, mv3D {}, mvDilated {}, mvJittered {}, reset {}, cameraPos ({:.1f}, {:.1f}, {:.1f})",
                     n, static_cast<uint32_t>(viewport), c.jitterOffset.x, c.jitterOffset.y, c.mvecScale.x, c.mvecScale.y, c.cameraNear, c.cameraFar,
                     c.cameraFOV, c.cameraAspectRatio, static_cast<int>(c.depthInverted), static_cast<int>(c.cameraMotionIncluded),
@@ -484,13 +484,13 @@ namespace rt
                         if (!unloaded && g_slSetFeatureLoaded) {
                             unloaded = true;
                             const sl::Result u = g_slSetFeatureLoaded(sl::kFeatureDLSS_RR, false);
-                            REX::INFO("Starfield RT: [RR] DLSS-RR unloaded until in game (first slSetConstants) -> {}", static_cast<int>(u));
+                            REX::INFO("Starlight: [RR] DLSS-RR unloaded until in game (first slSetConstants) -> {}", static_cast<int>(u));
                         }
                         return g_slSetConstants(c, frame, viewport);
                     }
                     g_rrFeatureOn = true;
                     const sl::Result u = g_slSetFeatureLoaded(sl::kFeatureDLSS_RR, true);
-                    REX::INFO("Starfield RT: [RR] DLSS-RR loaded now that we are in game -> {}", static_cast<int>(u));
+                    REX::INFO("Starlight: [RR] DLSS-RR loaded now that we are in game -> {}", static_cast<int>(u));
                     g_rrLookedUp = false;
                 }
                 if (!g_rrLookedUp && g_slGetFeatureFunction) {
@@ -504,13 +504,13 @@ namespace rt
                     bool loaded = false;
                     if (g_slIsFeatureLoaded) g_slIsFeatureLoaded(sl::kFeatureDLSS_RR, loaded);
                     g_rrLoaded = loaded && g_rrSetOptions;
-                    REX::INFO("Starfield RT: [RR] DLSS-RR plugin {} (slDLSSDSetOptions {}): {}", loaded ? "loaded" : "NOT loaded",
+                    REX::INFO("Starlight: [RR] DLSS-RR plugin {} (slDLSSDSetOptions {}): {}", loaded ? "loaded" : "NOT loaded",
                         static_cast<int>(r), g_rrLoaded ? "ready" : "staying on DLSS-SR (are sl.dlss_d.dll and nvngx_dlssd.dll next to Starfield.exe?)");
                 }
                 const uint32_t vpi = static_cast<uint32_t>(viewport);
                 ViewportDlss* vs = FindViewport(vpi);
                 if (vs && vs->have && !DlssOptionsValid(vs->o)) {
-                    if (vs->rrOk) REX::INFO("Starfield RT: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
+                    if (vs->rrOk) REX::INFO("Starlight: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
                         vpi, static_cast<int>(vs->o.mode), vs->o.outputWidth, vs->o.outputHeight);
                     vs->rrOk = false;
                 }
@@ -538,7 +538,7 @@ namespace rt
                     if (!g_rrOptionsOk || res != sl::Result::eOk) {
                         static int logged = 0;
                         if (logged++ < 4) {
-                            REX::INFO("Starfield RT: [RR] slDLSSDSetOptions mode {} output {}x{} -> {} (camera right ({:.2f}, {:.2f}, {:.2f}) fwd ({:.2f}, {:.2f}, {:.2f}))",
+                            REX::INFO("Starlight: [RR] slDLSSDSetOptions mode {} output {}x{} -> {} (camera right ({:.2f}, {:.2f}, {:.2f}) fwd ({:.2f}, {:.2f}, {:.2f}))",
                                 static_cast<int>(o.mode), o.outputWidth, o.outputHeight, static_cast<int>(res), r.x, r.y, r.z, f.x, f.y, f.z);
                         }
                     }
@@ -557,7 +557,7 @@ namespace rt
                 lastMode = o.mode;
                 lastW = o.outputWidth;
                 lastH = o.outputHeight;
-                REX::INFO("Starfield RT: [SL] slDLSSSetOptions viewport {}: mode {}, output {}x{}, preExposure {:g}, exposureScale {:g}, colorBuffersHDR {}, "
+                REX::INFO("Starlight: [SL] slDLSSSetOptions viewport {}: mode {}, output {}x{}, preExposure {:g}, exposureScale {:g}, colorBuffersHDR {}, "
                           "autoExposure {}, presets dlaa {} quality {} balanced {} performance {} ultraPerf {}",
                     static_cast<uint32_t>(viewport), static_cast<int>(o.mode), o.outputWidth, o.outputHeight, o.preExposure, o.exposureScale,
                     static_cast<int>(o.colorBuffersHDR), static_cast<int>(o.useAutoExposure), static_cast<int>(o.dlaaPreset),
@@ -581,7 +581,7 @@ namespace rt
                 } else if (ViewportDlss* vs = FindViewport(vpi)) {
                     // 0.5.202: marked invalid, not erased: Streamline may still hold its guide resource descriptions until present.
                     if (vs->have)
-                        REX::INFO("Starfield RT: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
+                        REX::INFO("Starlight: [RR] viewport {}: DLSS off or invalid there (mode {}, {}x{}): no Ray Reconstruction on it",
                             vpi, static_cast<int>(o.mode), o.outputWidth, o.outputHeight);
                     vs->o = o;
                     vs->have = false;
@@ -598,7 +598,7 @@ namespace rt
             const int mode = static_cast<int>(o.mode);  // first field in every struct version
             if (g_fgMode.exchange(mode) != mode) {
                 g_fgChangedTick = GetTickCount64();  // 0.5.105
-                REX::INFO("Starfield RT: [SL] slDLSSGSetOptions viewport {}: Frame Generation {} (mode {}, struct v{})",
+                REX::INFO("Starlight: [SL] slDLSSGSetOptions viewport {}: Frame Generation {} (mode {}, struct v{})",
                     static_cast<uint32_t>(viewport), mode == 0 ? "OFF" : mode == 1 ? "ON" : mode == 2 ? "AUTO" : "?", mode,
                     static_cast<uint32_t>(o.structVersion));
             }
@@ -608,7 +608,7 @@ namespace rt
         sl::Result H_slGetFeatureFunction(sl::Feature feature, const char* name, void*& fn)
         {
             const sl::Result r = g_slGetFeatureFunction(feature, name, fn);
-            REX::INFO("Starfield RT: [SL] slGetFeatureFunction {} ({}) '{}' -> {}", feature, FeatureName(feature), name ? name : "?", static_cast<int>(r));
+            REX::INFO("Starlight: [SL] slGetFeatureFunction {} ({}) '{}' -> {}", feature, FeatureName(feature), name ? name : "?", static_cast<int>(r));
             if (r == sl::Result::eOk && fn && name && std::strcmp(name, "slDLSSSetOptions") == 0) {
                 g_slDLSSSetOptions = reinterpret_cast<PFn_slDLSSSetOptions>(fn);
                 fn = reinterpret_cast<void*>(&H_slDLSSSetOptions);
@@ -622,28 +622,28 @@ namespace rt
         sl::Result H_slIsFeatureSupported(sl::Feature feature, const sl::AdapterInfo& adapter)
         {
             const sl::Result r = g_slIsFeatureSupported(feature, adapter);
-            if (CheckLog()) REX::INFO("Starfield RT: [SL] slIsFeatureSupported {} ({}) -> {}", feature, FeatureName(feature), static_cast<int>(r));
+            if (CheckLog()) REX::INFO("Starlight: [SL] slIsFeatureSupported {} ({}) -> {}", feature, FeatureName(feature), static_cast<int>(r));
             return r;
         }
 
         sl::Result H_slIsFeatureLoaded(sl::Feature feature, bool& loaded)
         {
             const sl::Result r = g_slIsFeatureLoadedImp(feature, loaded);
-            if (CheckLog()) REX::INFO("Starfield RT: [SL] slIsFeatureLoaded {} ({}) -> {}, loaded {}", feature, FeatureName(feature), static_cast<int>(r), loaded);
+            if (CheckLog()) REX::INFO("Starlight: [SL] slIsFeatureLoaded {} ({}) -> {}, loaded {}", feature, FeatureName(feature), static_cast<int>(r), loaded);
             return r;
         }
 
         sl::Result H_slSetFeatureLoaded(sl::Feature feature, bool loaded)
         {
             const sl::Result r = g_slSetFeatureLoaded(feature, loaded);
-            if (CheckLog()) REX::INFO("Starfield RT: [SL] slSetFeatureLoaded {} ({}) {} -> {}", feature, FeatureName(feature), loaded, static_cast<int>(r));
+            if (CheckLog()) REX::INFO("Starlight: [SL] slSetFeatureLoaded {} ({}) {} -> {}", feature, FeatureName(feature), loaded, static_cast<int>(r));
             return r;
         }
 
         sl::Result H_slGetFeatureRequirements(sl::Feature feature, sl::FeatureRequirements& req)
         {
             const sl::Result r = g_slGetFeatureRequirements(feature, req);
-            if (CheckLog()) REX::INFO("Starfield RT: [SL] slGetFeatureRequirements {} ({}) -> {}, flags {:#x}, viewports {}, required tags {}", feature,
+            if (CheckLog()) REX::INFO("Starlight: [SL] slGetFeatureRequirements {} ({}) -> {}, flags {:#x}, viewports {}, required tags {}", feature,
                 FeatureName(feature), static_cast<int>(r), static_cast<uint32_t>(req.flags), req.maxNumViewports, req.numRequiredTags);
             return r;
         }
@@ -651,7 +651,7 @@ namespace rt
         sl::Result H_slGetFeatureVersion(sl::Feature feature, sl::FeatureVersion& v)
         {
             const sl::Result r = g_slGetFeatureVersion(feature, v);
-            if (CheckLog()) REX::INFO("Starfield RT: [SL] slGetFeatureVersion {} ({}) -> {}, SL {}.{}.{}, NGX {}.{}.{}", feature, FeatureName(feature),
+            if (CheckLog()) REX::INFO("Starlight: [SL] slGetFeatureVersion {} ({}) -> {}, SL {}.{}.{}, NGX {}.{}.{}", feature, FeatureName(feature),
                 static_cast<int>(r), v.versionSL.major, v.versionSL.minor, v.versionSL.build, v.versionNGX.major, v.versionNGX.minor, v.versionNGX.build);
             return r;
         }
@@ -714,7 +714,7 @@ namespace rt
             g_rrBlockedReason = StreamlineSetProblem();
             if (!g_rrBlockedReason.empty()) {
                 g_rrWanted = false;
-                REX::WARN("Starfield RT: [SL] Ray Reconstruction off: {}. The game's own DLSS is used instead.", g_rrBlockedReason);
+                REX::WARN("Starlight: [SL] Ray Reconstruction off: {}. The game's own DLSS is used instead.", g_rrBlockedReason);
             }
         }
         constexpr const char* kDll = "sl.interposer.dll";
@@ -732,8 +732,8 @@ namespace rt
             PatchImport(kDll, "slGetFeatureRequirements", reinterpret_cast<void*>(&H_slGetFeatureRequirements)));
         g_slGetFeatureVersion = reinterpret_cast<PFn_slGetFeatureVersion>(
             PatchImport(kDll, "slGetFeatureVersion", reinterpret_cast<void*>(&H_slGetFeatureVersion)));
-        REX::INFO("Starfield RT: [SL] Starfield imports from {}:{}", kDll, ImportNames(kDll));
-        REX::INFO("Starfield RT: [SL] Streamline hooks (Ray Reconstruction {}): slInit {}, slSetTag {}, slEvaluateFeature {}, slSetConstants {}, slGetFeatureFunction {}",
+        REX::INFO("Starlight: [SL] Starfield imports from {}:{}", kDll, ImportNames(kDll));
+        REX::INFO("Starlight: [SL] Streamline hooks (Ray Reconstruction {}): slInit {}, slSetTag {}, slEvaluateFeature {}, slSetConstants {}, slGetFeatureFunction {}",
             g_rrWanted ? "wanted" : "off", g_slInit != nullptr, g_slSetTag != nullptr, g_slEvaluateFeature != nullptr, g_slSetConstants != nullptr, g_slGetFeatureFunction != nullptr);
     }
 

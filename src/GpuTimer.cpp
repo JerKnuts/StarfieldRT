@@ -63,13 +63,13 @@ namespace rt::timer
             ComPtr<ID3D12CommandQueue> queue;
             UINT64 freq = 0;
             if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))) || FAILED(queue->GetTimestampFrequency(&freq)) || !freq) {
-                REX::WARN("Starfield RT: profiler disabled (no timestamp frequency)");
+                REX::WARN("Starlight: profiler disabled (no timestamp frequency)");
                 return false;
             }
             g_ticksPerMs = static_cast<double>(freq) / 1000.0;
             D3D12_QUERY_HEAP_DESC hd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kRing * kMarkCount, 0 };
             if (FAILED(device->CreateQueryHeap(&hd, IID_PPV_ARGS(&g_heap)))) {
-                REX::WARN("Starfield RT: profiler disabled (query heap)");
+                REX::WARN("Starlight: profiler disabled (query heap)");
                 return false;
             }
             D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_READBACK };
@@ -84,12 +84,12 @@ namespace rt::timer
                     IID_PPV_ARGS(&g_readback))) ||
                 FAILED(g_readback->Map(0, nullptr, &p)) || !p) {
                 g_heap.Reset();
-                REX::WARN("Starfield RT: profiler disabled (readback buffer)");
+                REX::WARN("Starlight: profiler disabled (readback buffer)");
                 return false;
             }
             g_mapped = static_cast<const std::uint64_t*>(p);
             g_initFailed = false;
-            REX::INFO("Starfield RT: profiler ready (GPU timestamps at {:.0f} MHz)", g_ticksPerMs / 1000.0);
+            REX::INFO("Starlight: profiler ready (GPU timestamps at {:.0f} MHz)", g_ticksPerMs / 1000.0);
             return true;
         }
 
@@ -133,7 +133,7 @@ namespace rt::timer
             const double frameMs = g_frameSum / g_frames;
             const double blas = Avg(kAfterBlas), tlas = Avg(kAfterTlas), shadow = Avg(kAfterShadow), filter = Avg(kAfterFilter);
             const int fg = rt::FrameGenMode();  // 0.5.90: with FG on, the frame is a rendered frame; the screen shows about twice the fps
-            REX::INFO("Starfield RT: PERF RT mode {} soft {} alpha {} FG {} ({} frames): frame {:.2f} ms ({:.0f} fps rendered) | plugin GPU: "
+            REX::INFO("Starlight: PERF RT mode {} soft {} alpha {} FG {} ({} frames): frame {:.2f} ms ({:.0f} fps rendered) | plugin GPU: "
                       "BLAS {:.2f} + TLAS {:.2f} + shadow rays {:.2f} + soft filter {:.2f} = {:.2f} ms | plugin CPU {:.2f} ms",
                 g_lastMode, g_lastSoft ? "on" : "off", g_lastAlpha ? "on" : "off", fg == 1 ? "on" : fg == 2 ? "auto" : "off"  /* -1: the game never set FG options this session (it only does once FG is first switched on) */, g_frames, frameMs,
                 frameMs > 0.0 ? 1000.0 / frameMs : 0.0, blas, tlas, shadow, filter, blas + tlas + shadow + filter,

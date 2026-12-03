@@ -1,6 +1,6 @@
 # Architecture
 
-How Starfield RT plugs into the game's renderer. Facts about the game's data (record layouts, pass bindings, material tables) are in [RT_FINDINGS.md](RT_FINDINGS.md); this page covers how the plugin uses them.
+How Starlight plugs into the game's renderer. Facts about the game's data (record layouts, pass bindings, material tables) are in [RT_FINDINGS.md](RT_FINDINGS.md); this page covers how the plugin uses them.
 
 ## The idea
 
@@ -10,7 +10,7 @@ Starfield ships leftover ray-tracing code, but the parts that build acceleration
 
 1. **SFSE load** (`src/main.cpp`):
    - checks the runtime is 1.16.244;
-   - reads `StarfieldRT.ini`;
+   - reads `Starlight.ini`;
    - patches Starfield's import of `sl.interposer!D3D12CreateDevice` (`DeviceHooks.cpp`);
    - installs the Streamline hooks (`StreamlineHooks.cpp`).
 2. **Device creation:**
@@ -54,9 +54,9 @@ The plugin records into the game's own command lists and restores the compute st
 | 0x40 | water tiles (family 12 material 38; 0x10 in 0.5.228, own mask since 0.5.236) | the RT water reflection's camera ray only |
 | 0x20 | family 13 windows | glass passes |
 
-- **Scene hold** (`bHoldSceneChanges`, AlphaTest bit 6, `LodPrev` +16): while a rigid record's chosen mesh has no BLAS yet, it keeps tracing its last mesh (same spot, up to 2 s; 0.5.216) or else its other detail level, LOD entry 0 or 1, if that one is built (0.5.226). Meshes still without a BLAS within 60 m are reported back (Counter 3456, read back at +7168), and `CheckWanted` in `Blas.cpp` builds them first after 3 frames of settling (0.5.227).
+- **Scene hold** (`bHoldSceneChanges`, AlphaTest bit 6, `LodPrev` +16): while a rigid record's chosen mesh has no BLAS yet, it keeps tracing its last mesh (same spot, up to 2 s; 0.5.216) or else its other detail level, LOD entry 0 or 1, if that one is built (0.5.226). A switch between two built meshes waits until the game has asked for the new one 30 frames in a row (`kSwapDwell`, 0.5.244), so detail flips back and forth don't reach the shadows. Meshes still without a BLAS within 60 m are reported back (Counter 3456, read back at +7168), and `CheckWanted` in `Blas.cpp` builds them first after 3 frames of settling (0.5.227).
 - **Drawn-solid glass memory** (glass score pass, `g_solidBits`): a bit per record (drawn solid), a bit per material (family << 15 | material), and since 0.5.227 a "known see-through" bit per record. The material bit only applies to copies that haven't been judged yet. Phantom detection (`bPhantomDetect=2`) covers family 12 objects and, since 0.5.227, coarse ground tiles.
-- **Character contact shadows** (0.5.242, `RtSunShadow.hlsl` `CharContactShadow`): for pixels that aren't a character, a 1 m sun ray against characters only (no start offset, no self-gap), so their shadows reach the feet.
+- **Contact shadows** (`RtSunShadow.hlsl`): for pixels that aren't a character, `CharContactShadow` (0.5.242, 1 m, characters only) and `ContactShadow` (0.5.243, over the sun ray's start offset, any other object, front faces) so shadows meet what casts them. Lamp shadow rays (`LampShadowHit`) skip only 3 cm at the start (0.5.243) and treat a parallel hit as the surface's duplicate only within a few cm of its plane.
 - **Alpha test** (`shaders/AlphaTest.hlsli`): leaves, grass and fences use the game's own material tables and opacity textures inside the RayQuery loop.
 
 ## Shaders
@@ -83,12 +83,12 @@ All shaders are compute shaders, compiled by `tools/build_shaders.ps1` into `src
 
 ## Settings and the in-game menu
 
-- `StarfieldRT.ini` holds every setting, documented inline. `ApplyQuality` maps the Low to Ultra levels onto the individual settings.
-- `StarfieldRT.esm` (built by `tools/make_options_esm.py`) adds Gameplay Options entries backed by globals. The `SFRT_OptionsQuest` script (`papyrus/`) keeps them in sync, and the plugin polls the globals each frame.
+- `Starlight.ini` holds every setting, documented inline. `ApplyQuality` maps the Low to Ultra levels onto the individual settings.
+- `Starlight.esm` (built by `tools/make_options_esm.py`) adds Gameplay Options entries backed by globals. The `SFRT_OptionsQuest` script (`papyrus/`) keeps them in sync, and the plugin polls the globals each frame.
 
 ## Diagnostics
 
-- **Log:** `Documents\My Games\Starfield\SFSE\Logs\Starfield RT.log`, with `PERF` lines for GPU ms per stage.
+- **Log:** `Documents\My Games\Starfield\SFSE\Logs\Starlight.log`, with `PERF` lines for GPU ms per stage.
 - **Probe (Numpad .):** logs the centre ray's hit, its records and materials, the sun ray, and the reflection details.
 - **DRED:** on a GPU crash, the faulting address plus labelled breadcrumbs for each plugin dispatch.
 - **Hotkeys:** toggle each effect against the game's own (key map at the top of the ini). F8 switches everything off and on.

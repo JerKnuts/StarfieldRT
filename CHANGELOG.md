@@ -2,6 +2,199 @@
 
 Newest first. `1.0.0` is launch, `0.B.0` marks big milestones, and every other update bumps the last number.
 
+## 0.5.264 - 2026-12-02
+
+Every file is renamed to **Starlight** (nothing had gone to testers yet).
+
+- `StarfieldRT.dll` / `.ini` / `.esm` are now **`Starlight.dll`, `Starlight.ini`, `Starlight.esm`**.
+- The log is now **`Documents\My Games\Starfield\SFSE\Logs\Starlight.log`**, older runs and soak logs go to the **`Starlight Logs`** folder next to it, and PIX captures to `Documents\Starlight Captures`.
+- Every log line starts with "Starlight:" instead of "Starfield RT:". The overlay's first row reads "Starlight".
+- The esm's in-game texts are unchanged (the group is still "Starlight - Ray Tracing"), and the option globals are found by name, so saved option values carry over. A save made with the old StarfieldRT.esm warns once that the plugin is missing: that's expected.
+- Install note (dev mod): the old StarfieldRT.dll, .ini and .esm are removed and the Starlight files put in their place; the ini keeps your settings. **Tick Starlight.esm in MO2's plugin list.**
+- Check in game: the plugin loads (Starlight.log appears), F8 works, Gameplay Options shows the group.
+
+## 0.5.263 - 2026-12-02
+
+The mod has a name: **Starlight - Starfield Ray Tracing**.
+
+- On-screen messages now start with "Starlight" (for example "Starlight - Reflections: ON"), the overlay's first row reads "Starlight RT", and the Gameplay Options group is called "Starlight - Ray Tracing" (StarfieldRT.esm rebuilt).
+- The tester zip is now "Starlight <version> Tester.zip".
+- Unchanged on purpose: the file names (StarfieldRT.dll, StarfieldRT.ini, StarfieldRT.esm) and the log names (Starfield RT.log, the "Starfield RT Logs" folder), so installs and log paths stay the same.
+- Check in game: the Gameplay Options group shows the new name and the RT options still work.
+
+## 0.5.262 - 2026-12-02
+
+Fix: glass still blinking its baked cubemap reflection back for single frames.
+
+- **0.5.261 result:** still blinking (owner clip 22:30). The log showed no overlap with the water's slots, so the water check wasn't the cause.
+- **Why:** this glass uses its own cubemap texture (a "material cube"), not the game's shared probe array. The shared array has been blanked everywhere since 0.5.130, but a material cube was only replaced at the moment the glass bound its table, and some frames slipped past that.
+- **Now:** once the glass is seen using a material cube, that cubemap is blanked everywhere, the same way as the shared array. The water and the game's indirect-light pass still keep their cubemaps. The log lists each one ("[cubes] glass material cube ... is blanked everywhere").
+- Check in game: no blinking on the glass; water unchanged; metal and glossy surfaces still reflect (RT reflections replace the cubemaps there).
+
+## 0.5.261 - 2026-12-02
+
+Fix: the glass cubemap blinking back for single frames.
+
+- **0.5.260 result:** cubemaps gone from the display-case glass, but they blinked back for one frame at a time (owner clip 22:25: a frame with the full baked reflection, then clean again).
+- **Why:** 0.5.260 left a glass slot alone if the water had used it in the last 4 frames. The game hands out these descriptor slots in a ring, so a slot the water used two frames ago belongs to the glass now. Every time that happened, the glass kept the game's cubemap for that frame.
+- **Now:** only a slot the water uses in the same frame is left alone. The first 20 such overlaps are logged ("[G2] glass slot ... inside water span"), to show whether glass and water ever really share a slot.
+- Check in game: no blinking on the glass; water still steady.
+
+## 0.5.260 - 2026-12-02
+
+Fix: glass showing the game's cubemap reflections in cells that have water.
+
+- **Found (probes 22:21):** the glass cubemap removal never started this session. The log showed 0 swaps and "0 blanked".
+- **Why:** 0.5.235 paused the glass cubemap removal for 2 seconds after the game's Water pass ran, to stop the water flickering. But the game runs its Water pass whenever the cell has water anywhere, on screen or not, so in such a cell the pause never ended. The removal of the game's reflection probes everywhere also only switches on from that code, so nothing was removed: glass reflected the game's baked cubemaps all the time.
+- **Now:** no global pause. The global probe removal switches on as before, and only a glass cubemap slot that a water table used in the last few frames is left alone. The water keeps its own cubemaps as before.
+- Check in game: the display-case glass shows no baked cubemap reflections. **Also check the water** (the 0.5.234 flicker; that was the reason for the pause). If water flickers or turns black again, Numpad 8 turns the glass swap off.
+
+## 0.5.259 - 2026-12-02
+
+Fix: red glare on glossy and metal surfaces under the flashlight.
+
+- **Found it (0.5.258 probes):** a pure red spot lamp (colour 4074, 0, 0) 17-20 m away, in another room, was lighting the desks through the walls. It added more light to the red spot than the flashlight did.
+- **Why:** the lamp pass gives shadow rays only to the lamps that matter at a pixel, and skips any lamp under 3% of the total. It measured "matters" as the grey brightness of the light, where pure red counts for only 21% and shine counts for nothing. With the flashlight on, the red lamp fell under 3%, got no shadow ray, and its light (mostly shine on glossy surfaces) leaked through the walls.
+- **Now:** each lamp is weighed by what it actually adds to the pixel: its strongest colour channel, shine included. Strongly coloured lamps and shiny highlights now keep their shadow rays.
+- Check in game: the red spots under the flashlight should be gone. Also check that rooms with coloured lights (red, blue signs) still look right and that the frame rate in busy lamp rooms hasn't dropped.
+
+## 0.5.258 - 2026-12-02
+
+Diagnostic: which lamp makes the red.
+
+- **0.5.257 result:** red still there, so narrowing the beam back to the game's shape wasn't enough. The red comes from a lamp the probe's list doesn't show (it only lists lamps within 8 m).
+- **New:** the probe now lists every lamp the lamp pass actually uses at the screen centre, at any distance (up to 6): its index, type, flags, colour, distance, falloff, angle and what it adds.
+- Check in game: flashlight on a red spot, crosshair on the red, Numpad ., send the log.
+
+## 0.5.257 - 2026-12-02
+
+The red glare is gone (found it).
+
+- **Your probes with the step-by-step numbers:** the flashlight's own lighting is neutral and small at those spots (light (58, 62, 64), highlight (0.25, 0.26, 0.27)), yet the lamp pass added about 1.7 of pure red. So the red came from another lamp, one of the same kind as the flashlight (no distance falloff: Alt+Numpad 2 removed it together with the flashlight), and further than 8 m, so the probe's lamp list didn't show it.
+- **The cause was my 0.5.248 flashlight change:** to soften the flashlight, it replaced the game's beam shape with a smooth fade over the lamp's whole outer cone, for every lamp of that kind. A red lamp with a narrow inner cone and a wide outer one (a laser dot or a beacon) was spread over its whole outer cone, and glossy and metal surfaces picked it up as red glare.
+- **Fix:** the fade now only softens the game's own beam shape and never widens it. The flashlight keeps its soft edge and 30% brightness.
+- **Undone:** 0.5.253 (lamp highlights through the diffuse target): that theory was wrong; highlights go back to their usual target. 0.5.251's untinted highlights were already undone in 0.5.252.
+- The debug key (Alt+Numpad 2) and the extra probe lines stay for now.
+- Check in game: the desk and the white panel under the flashlight: no red. The flashlight beam: still soft.
+
+## 0.5.256 - 2026-12-02
+
+Diagnostic, step 2 of the red flashlight highlight.
+
+- **0.5.255 result (3 probes):** the lamp pass itself adds the red: on the metal desk it adds (1.96, 0.02, 0.02) while the surface colour, its highlight colour and the flashlight's colour are all neutral; on a white panel the diffuse part is white and only the highlight is red. So the red is made inside the lamp pass's highlight calculation.
+- **New:** the probe also logs the flashlight's lighting terms at the screen centre: the light reaching the surface (E), the highlight's colour factor (F), its shape (D, vis), the result, the falloff and the diffuse part.
+- Check in game: flashlight on a red spot, Numpad ., send the log.
+
+## 0.5.255 - 2026-12-02
+
+Diagnostic for the red flashlight highlights.
+
+- **0.5.254 result:** Alt+Numpad 2 turned the flashlight off completely (with RT lamps on, ours is the only flashlight), so it couldn't tell us more. What we know: the red appears only in the flashlight's highlights (the glossy orb, the all-metal desk); where it lights matte surfaces it stays white, and everything the probe computes there is neutral.
+- **New:** the lamp pass now records, at the screen centre, exactly what it adds (diffuse and highlight, RGB) and the game's two lighting buffers before and after, plus the surface's colour, highlight colour (F0), roughness and metalness as the lamp pass reads them. The Numpad . probe logs it ("lamp pass at the screen centre").
+- Check in game: flashlight on the red orb or the red desk, crosshair on the red, Numpad ., send the log.
+
+## 0.5.254 - 2026-12-02
+
+Debug key for the red flashlight glare.
+
+- **Tests so far:** the red only shows with the flashlight on and RT lamps on (Numpad 2 removes it); not the laser (the gun put away, still red); not Ray Reconstruction (Ctrl+Numpad 0, still red); 0.5.253 (lamp highlights through the diffuse target) didn't change it. Everything the plugin computes there is neutral: flashlight colour (281, 298, 308), surfaces grey/white, the game's reflection there grey. The red is already in the image before the plugin's glass/water pass.
+- **New: Alt+Numpad 2** leaves only the flashlight out of the RT lamps (the other RT lamps stay on), as a test: if the red stays, it comes from the game's own flashlight path (which we may disturb); if it goes, from our flashlight lighting.
+
+## 0.5.253 - 2026-12-02
+
+No more red glare on the metal desk under the flashlight (second try).
+
+- **Your probe with lamp colours:** the flashlight is neutral (281, 298, 308: white, slightly blue), the desk panel is grey, and no red lamp reaches that spot (one small red light 5.5 m away has a 1.6 m range). Yet the screen there is pure red (2.1 / 0.04 / 0.04), and only with RT lamps on. So the red is added after our lighting: the RT lamps put their highlights into the game's target for reflections of the surroundings, and the game's final composite tints that target per material (this desk apparently has a red tint layer). The game's own lamp highlights take another route and aren't tinted.
+- **Fix:** on ordinary surfaces, RT lamp highlights now go through the diffuse-light target, which the composite doesn't tint. Skin and hair keep the old route (the game blurs the diffuse target on them).
+- Check in game: the desk under the flashlight: grey-white, no red. Glossy floors and metal under lamps: highlights should look as before; tell me if lamp highlights look weaker or blurrier anywhere.
+
+## 0.5.252 - 2026-12-02
+
+Lamp colours in the probe; 0.5.251 undone.
+
+- **0.5.251 result:** the desk is still red under the flashlight, and the shadows are much better (shelf, lamp arm).
+- **0.5.251 was based on a wrong guess:** the probe log already records the surface colour, and that desk panel is grey (0.59, 0.59, 0.59), not red. The only lamp lighting that spot is the flashlight, so the red most likely comes from the flashlight's own light colour (the game colours its beam with its pattern texture, which we don't apply; earlier the beam was too bright to show any tint). Lamp highlights on metal are tinted by the metal again, as before.
+- **The lamp probe now logs each lamp's colour** (RGB as the game stores it), up to 32 lamps.
+- Check in game: flashlight on the desk, Numpad . on the red spot, then send the log.
+
+## 0.5.251 - 2026-12-02
+
+No more red glare on metal under lamps.
+
+- **The red desk:** you confirmed the red goes away with Numpad 2 (the game's lamps instead of RT lamps), so it came from our lamp lighting. For metal, the RT lamp highlight took its colour from the surface's base colour (the usual way to shade metal); this panel is fully metal with a reddish base colour, so the flashlight's highlight came out strongly red. The game's own lamps give an untinted highlight there.
+- **Fix:** RT lamp highlights keep the surface's reflectivity but not its tint, as the game's lamps do. Reflections of the scene on metal keep their tint, as in the game.
+- Check in game: the same desk under the flashlight: no red. Coloured metals (gold, copper) under lamps: their highlights are now white-ish like with the game's lamps; tell me if anything looks too plain.
+
+## 0.5.250 - 2026-12-02
+
+Sharper flashlight shadows.
+
+- **0.5.249 result:** the flashlight's shadows show for a cup and your companion, but not for a shelf of thin metal bars (your probe at 21:23: its shadow rays work).
+- **Why:** RT lamp shadows are soft, as if every lamp were a 25 cm disc (`fRTLampSoftness`). With the shelf ~1 m from the flashlight and ~40 cm in front of the wall, each 3 cm bar's shadow was smeared over ~10 cm and faded out. A flashlight is a small light: its shadows now use the small grate softness (`fRTLampGrateSoftness`, 1.2 cm). Other lamps keep theirs.
+- **Red on the metal desk side under the flashlight:** not explained yet. The surface is metal (the probe reads full metalness) and the screen there is strongly red, while the RT reflection at that spot is grey. Test: with the flashlight on it, Numpad 2 (RT lamps off, the game's lamps); if the red goes, it comes from our lamp lighting.
+- Check in game: the shelf (or any thin frame) in front of a wall: a crisp shadow beside it.
+
+## 0.5.249 - 2026-12-02
+
+Visible shadows from the flashlight in first person.
+
+- **0.5.248 result:** the flashlight looks right now, but casts no shadows you can see.
+- **Why:** it does cast RT shadows, but the light sits about 15 cm in front of your eye and points where you look. A light at the eye throws every shadow straight behind the object, exactly where the object hides it from you, so none show (real head lamps do the same).
+- **Fix:** in first person the RT flashlight now shines from 22 cm right of and 18 cm below the camera, like a shoulder lamp, so shadows fall up and to the left of objects where you can see them. The beam still points straight ahead (its centre moves a little right and down). Only the RT lighting moves; the game's own flashlight is untouched. Third person (lamp on the helmet, metres from the camera) is unchanged.
+- The mod you sent (Vanilla Flashlight Improved) confirms the game shapes the beam with a projected texture: it swaps that texture for brighter presets. If you use it or another flashlight mod, the RT beam keeps its own fade and 30% brightness (0.5.248).
+- Check in game: first person, flashlight on objects in front of a wall (a chair, a crate, your companion): their shadows should show on the wall beside them. Tell me if the offset looks odd (we can move the lamp, e.g. to the left or onto the helmet).
+
+## 0.5.248 - 2026-12-02
+
+The flashlight fades out and is no longer a blinding disc.
+
+- **Your probe in the beam (21:14):** the flashlight is a spot lamp ~15 cm in front of the camera, and the game already marks it as shadow-casting, so it had RT shadows before 0.5.247 (that change didn't matter for it). Its record has no distance falloff and a cone that goes from full strength to nothing between 16.5 and 25 degrees with a steep curve: a flat, hard-edged disc. Your RT on/off shots show the game draws it much dimmer and softer (it shapes it with a projected pattern texture the plugin doesn't apply).
+- **Fix:** spot lamps without distance falloff (the flashlight) now fade smoothly from the centre of the beam to its edge, at 30% of their recorded brightness. Other lamps are unchanged.
+- Check in game: flashlight on a wall, RT on vs off (F8): similar brightness and a soft edge. If it's now too dim or too bright, tell me which way.
+
+## 0.5.247 - 2026-12-02
+
+RT shadows from the flashlight.
+
+- **0.5.246 result:** character shadows meet the feet.
+- **Flashlight:** the helmet flashlight is one of the game's lamps, so the RT lamp pass already lit with it, but without shadows: the plugin only shadow-tests lamps the game itself casts shadows from (unshadowed fill lamps often sit inside their fixtures), and the game doesn't shadow the flashlight. Its light went through walls, railings and objects. Now a spot lamp at the camera (within 1.2 m) that points the way you look counts as the flashlight and gets RT shadow rays, on screen and in reflections and GI. Your own body and gun don't block it.
+- The lamp probe (Numpad . with the flashlight on) marks it as "FLASHLIGHT (camera lamp: RT shadows)".
+- Check in game: somewhere dark with the flashlight on: objects should cast shadows away from you, light shouldn't reach behind them or through railings and grates; walk past things and watch for shadows that flicker. Take a probe with the flashlight on so I can see its record.
+
+## 0.5.246 - 2026-12-02
+
+Lamp shadows of characters meet their feet.
+
+- **Found with your three probes (gap, shadow, foot):** the plugin's copy of the character sits exactly on the drawn foot (the camera ray hits it at 2.41 m, the game draws the foot at 2.42 m), so the copy doesn't float. Indoors the shadow comes from lamps, and from the gap the lamp rays "reach the lamp". Since 0.5.232, characters' lamp shadows come from the sharp ray (the one for grates and fences), and that ray ignored characters within 20 cm of its start: a rule meant for a character's own body (so its copy doesn't speckle it with shadow), but it also applied to the floor right next to a shoe.
+- **Fix:** each pixel now checks whether it is on a character (a short camera ray around the depth). Only there are characters ignored near the start; on the floor next to them, a shoe blocks the lamp from 2 cm on.
+- 0.5.245's "[chars] copies' lowest point" log line stays for now.
+- Check in game: characters standing under lamps: the shadow should touch the shoes. Watch characters' own bodies and clothes for speckles (they keep the old rule), and the lamps time in the overlay (one short extra ray per pixel).
+
+## 0.5.245 - 2026-12-02
+
+Diagnostic: where the character copies' feet are.
+
+- **0.5.244 result:** feet and their shadows still don't meet, so the contact rays (0.5.242, 0.5.243) weren't the answer. The next suspect is the copy itself: if the plugin's copy of a character floats above the ground, its shadow starts away from the feet whatever the shadow rays do.
+- The log now says, every 10 seconds, how high the lowest point of each nearby character's copy (the soles) sits relative to the character's origin, which is normally at the feet on the ground ("[chars] copies' lowest point"). About 0 = the copy stands where the game puts the character; clearly above 0 = it floats.
+- Check in game: stand near your companion or NPCs in sunlight for 20 seconds (third person if you can, so your own character is measured too), then send the log.
+
+## 0.5.244 - 2026-12-02
+
+Shadows no longer jump when the game flips an object's detail level back and forth.
+
+- **The shadow that was "freaking out" (your probes at 20:53):** the strongest lamp's shadow ray from the same spot was blocked by one object, then by a plant, then by nothing, from one probe to the next. The journal shows the object about 3 m from the camera (record 62791) switching between two detail meshes (1019 and 614) right then. At certain camera distances the game flips an object's detail level back and forth, and the RT shadow followed every flip, snapping between two shapes.
+- **Fix:** once an object is traced with one mesh, a switch to another (already built) mesh only happens after the game has asked for it 30 frames in a row (about half a second), while the object stays in place. Back-and-forth flips never reach the shadow; a real change of detail shows up half a second later, once. Part of `bHoldSceneChanges`.
+- Check in game: the same spot: the shadow should hold still. Watch for an object whose shadow briefly keeps its old shape after you walk past it (up to half a second).
+
+## 0.5.243 - 2026-12-02
+
+Shadows touch the objects that cast them (chairs, crates, feet), for lamps and the sun.
+
+- **0.5.242 result:** character shadows still started a few inches from the feet, and the same with a chair under a lamp (your `tfc 1` probe in the gap: the game-shadowed spot lamp 7.8 m away "reaches the lamp", so the chair didn't count as blocking it). So it isn't the character copies; shadow rays skipped what stands right next to their start.
+- **Lamps:** two skip rules were too wide. (1) The "cover sheet" rule (0.5.44) ignored the first thing within 10 cm of the start; now 3 cm (the sheet over posters sat within 1 cm). (2) A surface parallel to the floor within the self-gap (~16 cm) counted as the floor's own duplicate; now only if it lies within a few cm of the floor's own plane (1 cm + 0.6% of the view distance). A chair's foot plate stands on the floor; it is not the floor.
+- **Sun:** the sun ray starts 10 cm toward the sun (`iSunBiasCm`, against self-shadowing). That stretch is now covered by a short contact ray from the exact surface point that counts any other object (front faces only, not the surface itself, not the first-person body, not coarse ground stand-ins). 0.5.242's character-only contact ray stays.
+- Check in game: the chair (and anything standing on a floor) under lamps and in the sun: the shadow meets the object. Watch for new speckled or dotted shadows on floors and walls, especially at seams and around rugs or decals.
+
 ## 0.5.242 - 2026-12-01
 
 Character shadows start at the feet.

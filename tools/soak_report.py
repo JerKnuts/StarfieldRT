@@ -1,4 +1,4 @@
-"""Starfield RT soak report (0.5.205).
+"""Starlight soak report (0.5.205).
 
 Reads a soak log written with [Soak] bSoakMonitor=1 and writes two reports next to it:
   Soak Report <log name>.md    plain text, for reading in an editor or by an assistant
@@ -20,7 +20,7 @@ import re
 import statistics
 import sys
 
-LOG_DIR = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "Starfield", "SFSE", "Logs", "Starfield RT Logs")
+LOG_DIR = os.path.join(os.path.expanduser("~"), "Documents", "My Games", "Starfield", "SFSE", "Logs", "Starlight Logs")
 
 
 def find_logs():
@@ -140,7 +140,7 @@ def main():
         return
     path = args[0] if args else (find_logs() or [None])[-1]
     if not path or not os.path.isfile(path):
-        print("No soak log found. Turn on [Soak] bSoakMonitor=1 in StarfieldRT.ini, play, then run this again.")
+        print("No soak log found. Turn on [Soak] bSoakMonitor=1 in Starlight.ini, play, then run this again.")
         print("Looked in: " + LOG_DIR)
         sys.exit(1)
     rows = parse(path)
@@ -158,7 +158,7 @@ def main():
     md = []
     w = md.append
     name = os.path.basename(path)
-    w("# Starfield RT soak report: %s" % name)
+    w("# Starlight soak report: %s" % name)
     w("")
     if start_line:
         w(start_line[4])
@@ -229,7 +229,7 @@ def main():
     w("## Stability")
     gpu_events = by_tag.get("GPU", [])
     removed = [r for r in gpu_events if "REMOVED" in r[4]]
-    w("- GPU device removed: %s." % ("YES at " + ", ".join(hms(r[1]) for r in removed) + " (see the DRED report in Starfield RT.log)" if removed else "no"))
+    w("- GPU device removed: %s." % ("YES at " + ", ".join(hms(r[1]) for r in removed) + " (see the DRED report in Starlight.log)" if removed else "no"))
     w("- Scene builds skipped while waiting for the GPU: %d frames. Dark frames (no RT lighting): %d." % (
         int(sum(h.get("gpu_skip", 0) for _, h in hbs)), int(sum(h.get("dark", 0) for _, h in hbs))))
     rr = by_tag.get("RR", [])
@@ -500,7 +500,7 @@ def main():
         elif line:
             body.append("<p>%s</p>" % html.escape(line))
     page = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Starfield RT Soak Report</title><style>
+<title>Starlight Soak Report</title><style>
 :root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--line:#d0d7de}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#8b949e;--line:#30363d}}
 body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif;max-width:1000px;margin:0 auto;padding:16px}

@@ -1,9 +1,9 @@
-"""Builds dist/StarfieldRT.esm (0.2.36): the Starfield RT group in Gameplay Options.
+"""Builds dist/Starlight.esm (0.2.36): the Starlight group in Gameplay Options.
 
 Light master (ESM + ESL flags, like Creation Kit output) with:
   GLOB SFRT_RayTracing      - read by the SFSE plugin every 30 frames (0.5.92: replaces the two quality globals)
-  GPOF SFRT_GPO_RayTracing  - Ray Tracing: Off / On (default On); quality comes from StarfieldRT.ini
-  GPOG SFRT_Options                                 - the "Starfield RT" group in the menu
+  GPOF SFRT_GPO_RayTracing  - Ray Tracing: Off / On (default On); quality comes from Starlight.ini
+  GPOG SFRT_Options                                 - the "Starlight" group in the menu
   QUST SFRT_OptionsQuest (start game enabled)       - script SFRT_OptionsQuest copies the options into the globals
 
 Record layouts were copied from Creation Kit plugins (Configurable Timescale, Accurate Aiming); see RT_FINDINGS.md.
@@ -94,7 +94,7 @@ def vmad_quest(script, props):
 def build():
     option = gpof("SFRT_GPO_RayTracing", "Ray Tracing",
                   "Ray-traced reflections, bounce lighting (GI), lamp and sun shadows, glass reflections and DLSS Ray "
-                  "Reconstruction. Off returns to the game's own lighting. Quality is set in StarfieldRT.ini. F8 also "
+                  "Reconstruction. Off returns to the game's own lighting. Quality is set in Starlight.ini. F8 also "
                   "switches everything off and on.")
     quality = gpof("SFRT_GPO_RTQuality", "Ray Tracing Quality",
                    "Quality of every ray-traced effect. Low and Medium are faster; Ultra traces reflections at every "
@@ -102,14 +102,14 @@ def build():
                    QUALITY_LEVELS, [1, 2, 3, 4], QUALITY_DEFAULT)
     gpog = record("GPOG", IDS["SFRT_Options"], [
         sub("EDID", zstr("SFRT_Options")),
-        sub("NNAM", zstr("Starfield RT")),
+        sub("NNAM", zstr("Starlight - Ray Tracing")),
         sub("BNAM", b"\0"),
         sub("GOGL", struct.pack("<II", IDS["SFRT_GPO_RayTracing"], IDS["SFRT_GPO_RTQuality"])),
     ])
     quest = record("QUST", IDS["SFRT_OptionsQuest"], [
         sub("EDID", zstr("SFRT_OptionsQuest")),
         sub("VMAD", vmad_quest("SFRT_OptionsQuest", ["SFRT_GPO_RayTracing", "SFRT_RayTracing", "SFRT_GPO_RTQuality", "SFRT_RTQuality"])),
-        sub("FULL", zstr("Starfield RT Options")),
+        sub("FULL", zstr("Starlight Options")),
         sub("DNAM", bytes.fromhex("110100000000000000000000")),  # start game enabled, run once (as the CK writes)
         sub("NEXT", b""),
         sub("ANAM", struct.pack("<I", 0)),
@@ -124,7 +124,7 @@ def build():
     header = record("TES4", 0, [
         sub("HEDR", struct.pack("<fII", 0.96, count, 0x01000810)),
         sub("CNAM", zstr("JerKnuts")),
-        sub("SNAM", zstr("Starfield RT: Ray Tracing on/off and quality in Gameplay Options.")),
+        sub("SNAM", zstr("Starlight: Ray Tracing on/off and quality in Gameplay Options.")),
         sub("MAST", zstr("Starfield.esm")),
         sub("BNAM", zstr("Main")),
         sub("INCC", struct.pack("<I", 0)),
@@ -133,7 +133,7 @@ def build():
 
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "dist", "StarfieldRT.esm")
+    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "dist", "Starlight.esm")
     data = build()
     with open(out, "wb") as f:
         f.write(data)

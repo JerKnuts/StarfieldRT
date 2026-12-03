@@ -1,18 +1,18 @@
-# Builds build/tester/Starfield RT <version> Tester.zip: the current DLL, the dist ini with every key off but F8, Ultra only,
+# Builds build/tester/Starlight <version> Tester.zip: the current DLL, the dist ini with every key off but F8, Ultra only,
 # soak monitor on (no event pictures, nothing on screen), overlay off, no esm (so the in-game Quality option does not exist), and a README for the tester.
 # Run after a build: py -3 tools/make_tester.py
 import os, re, shutil, zipfile
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the project folder (tools/..)
 ver = open(os.path.join(R, 'VERSION')).read().strip()
-name = f"Starfield RT {ver} Tester"
+name = f"Starlight {ver} Tester"
 out = os.path.join(R, 'build', 'tester', name)
 if os.path.isdir(out):
     shutil.rmtree(out)
 plug = os.path.join(out, 'SFSE', 'Plugins')
 os.makedirs(plug)
-shutil.copy2(os.path.join(R, r'build\windows\x64\release\StarfieldRT.dll'), plug)
+shutil.copy2(os.path.join(R, r'build\windows\x64\release\Starlight.dll'), plug)
 
-ini = open(os.path.join(R, r'dist\StarfieldRT.ini'), 'rb').read().decode('utf-8-sig')
+ini = open(os.path.join(R, r'dist\Starlight.ini'), 'rb').read().decode('utf-8-sig')
 nl = '\r\n' if '\r\n' in ini else '\n'
 ini = ini.replace('\r\n', '\n')
 # every hotkey off except F8
@@ -40,17 +40,17 @@ ini = ini.rstrip('\n') + '\n\n[Overlay]\n; Tester build: the overlay window is o
 head = f"""; ==== TESTER BUILD ({ver}) ====
 ; Ultra quality only, and F8 is the only key: it switches every RT effect off and back on, to compare with the game's
 ; own look. All other keys listed below are switched off in this build (set to 0).
-; Logs: Documents\\My Games\\Starfield\\SFSE\\Logs\\Starfield RT.log, and the "Starfield RT Logs" folder next to it
+; Logs: Documents\\My Games\\Starfield\\SFSE\\Logs\\Starlight.log, and the "Starlight Logs" folder next to it
 ; (earlier runs, and the soak monitor's "Soak <time>.log": performance every second, shadow and light pops, hitches).
 ; The soak monitor shows nothing on screen (the overlay is off).
 ; ============================
 
 """
 ini = head + ini
-open(os.path.join(plug, 'StarfieldRT.ini'), 'wb').write(ini.replace('\n', nl).encode())
+open(os.path.join(plug, 'Starlight.ini'), 'wb').write(ini.replace('\n', nl).encode())
 
-readme = f"""Starfield RT {ver} - tester build
-==================================
+readme = f"""Starlight - Starfield Ray Tracing {ver} - tester build
+=====================================================
 
 Ray-traced shadows, reflections, global illumination and lamp lighting for Starfield.
 This build runs at Ultra quality only. F8 is the only key.
@@ -64,7 +64,7 @@ REQUIREMENTS
   Reconstruction stays off and a message says so once a save is loaded: please mention it if you see that message.
 
 INSTALL (Mod Organizer 2)
-- Install this zip as a mod (it contains SFSE\\Plugins\\StarfieldRT.dll and StarfieldRT.ini) and enable it.
+- Install this zip as a mod (it contains SFSE\\Plugins\\Starlight.dll and Starlight.ini) and enable it.
 - Without MO2: copy the SFSE folder into the Starfield game folder (next to Starfield.exe).
 - No plugin (.esm) is needed.
 
@@ -80,8 +80,8 @@ HOW TO TEST
 
 WHAT TO SEND BACK
 - Zip up and send these from Documents\\My Games\\Starfield\\SFSE\\Logs\\ :
-  - Starfield RT.log (the current/last run);
-  - the "Starfield RT Logs" folder. It holds earlier runs' logs and a "Soak <date time>.log" per game session:
+  - Starlight.log (the current/last run);
+  - the "Starlight Logs" folder. It holds earlier runs' logs and a "Soak <date time>.log" per game session:
     a background recorder (nothing on screen) that writes frame rate and RT timings every second and notes every
     shadow or lighting pop-in, flicker and stutter it detects. These are the most useful files.
 - A run of 10-30 minutes in a few places is plenty. The recorder costs a few percent of performance.
@@ -90,7 +90,7 @@ WHAT TO SEND BACK
 - Roughly when (time of day) and where you saw a problem, so it can be found in the log.
 
 UNINSTALL
-- Disable the mod (or delete SFSE\\Plugins\\StarfieldRT.dll and StarfieldRT.ini).
+- Disable the mod (or delete SFSE\\Plugins\\Starlight.dll and Starlight.ini).
 """
 open(os.path.join(out, 'README - Tester.txt'), 'wb').write(readme.replace('\n', '\r\n').encode())
 

@@ -1,6 +1,6 @@
 #pragma once
 // 0.5.205: soak monitor. With [Soak] bSoakMonitor=1 the plugin writes a second log, "Soak <start time>.log" in
-// SFSE\Logs\Starfield RT Logs\, read by tools\soak_report.py after a long play session. Tags:
+// SFSE\Logs\Starlight Logs\, read by tools\soak_report.py after a long play session. Tags:
 //   HB        once a second: frame times, plugin GPU and CPU time per pass, scene/BLAS counts, character slots, scene
 //             changes, detections, VRAM/RAM, RR/DLSS/FG, effect modes, menu/focus, camera.
 //   POP / FLICKER / SHIMMER

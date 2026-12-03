@@ -109,7 +109,7 @@ This is a multi-week project. The engine still supplies the RT probe shaders and
 
 ## Plugin 0.1.0 (Phase 0 diagnostics)
 - `src/main.cpp`: vtable-hooks ShadowMask Execute (slot 7, verified against the stock pointer), logs device, queue and DXR tier on the first frame, and scans recorder/ctx pointer fields (depth 2) for D3D12 command lists. QueryInterface is only called when the vtable lives in a D3D12/driver/Streamline module. No rendering changes.
-- Build: PowerShell → `xmake f -p windows -a x64 -m release -y` then `xmake -y` (Git Bash makes xmake pick MinGW). Output is `build/windows/x64/release/StarfieldRT.dll`, staged to `C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\`.
+- Build: PowerShell → `xmake f -p windows -a x64 -m release -y` then `xmake -y` (Git Bash makes xmake pick MinGW). Output is `build/windows/x64/release/Starlight.dll`, staged to `C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\`.
 
 ## Command list discovery result (plugin 0.1.1, live, 2026-11-17)
 - The engine device and command lists go through **Streamline** (`sl.interposer.dll` vtables). Creating lists from the engine device gives the same proxy vtable, so hooks catch the game's calls.
@@ -134,16 +134,16 @@ This is a multi-week project. The engine still supplies the RT probe shaders and
 - The swapchain path in the user's setup: ReShade `dxgi.dll` proxy (from the MO2 mod "Starfield DLSS5", with renodx-dlss.addon64) → Streamline sl.interposer (DLSS, DLSS-G, Reflex, PCL) → driver. The game folder's `nvngx_dlssnr.dll`/`.ini` is a DLSS-NR proxy from the same DLSS5 work.
 - The game calls Present at 0x142a0ef43 (`call [rax+0x40]`). On errors other than DEVICE_REMOVED/DEVICE_RESET-type codes it deliberately crashes at 0x142a0ef86 (`mov [0], al`).
 - With WinPixGpuCapturer loaded alongside ReShade, Present returns E_ABORT, so PIX captures need the ReShade-based mods disabled.
-- Long-term: Starfield RT must coexist with the ReShade/RenoDX DLSS5 mod and Streamline (our hooks sit on the Streamline proxy vtables, which works).
+- Long-term: Starlight must coexist with the ReShade/RenoDX DLSS5 mod and Streamline (our hooks sit on the Streamline proxy vtables, which works).
 
 ## PIX capture session: temporary changes to undo afterward (2026-11-17)
 1. `C:\GTS\overwrite-backup-pix\Root\dxgi.dll` and `renodx-dlss.addon64` → move back to `C:\GTS\overwrite\Root\` (ReShade 6.8 + RenoDX).
 2. `C:\GTS\profiles\okok\StarfieldPrefs.ini.bak-before-pix` → restore over `StarfieldPrefs.ini` (frame generation 1, Reflex 2).
 3. Re-enable the MO2 mod "Starfield DLSS5" if wanted.
-4. Set `[Debug] bLoadPixGpuCapturer=0` in the dev mod's `StarfieldRT.ini`.
+4. Set `[Debug] bLoadPixGpuCapturer=0` in the dev mod's `Starlight.ini`.
 
 ## Frame map from the PIX capture (2026-11-17)
-Capture: `Documents\StarfieldRT Captures\Starfield_2026-11-17_23-41-01.wpix` (5.6 GB, F10 programmatic, ~2 frames, ReShade off, DLSS-Q upscaling on).
+Capture: `Documents\Starlight Captures\Starfield_2026-11-17_23-41-01.wpix` (5.6 GB, F10 programmatic, ~2 frames, ReShade off, DLSS-Q upscaling on).
 Exported with `pixtool open-capture … export-to-cpp analysis\cpp_export`. Tools (in `tools/`):
 - `frame_map.py` builds a pass list (PSO, RT/DS, UAV transitions, table UAVs) → `analysis/frame_map.txt`
 - `pso_names.py` names every PSO by matching DXBC container hashes in resources.bin against the game's `shaderspc_dx12_105.fxp` techniques. **399/399 named.** → `analysis/pso_names.tsv`
@@ -354,7 +354,7 @@ Mods add entries to Settings > Gameplay Options with two record types (first shi
 - `GPOF` (BGSGameplayOption): `EDID`; `NNAM` name and `DNAM` description (plain strings in a non-localized plugin); `TNAM` type (1 = value list, 0 = toggle); `VNAM` default and `WNAM` (always equal to VNAM) as floats; `GPOD` = min, max, step (floats); then one entry per choice: `VOVS` (empty string), `VORV` value (float), `RESN` label, `VORN` (always 0).
 - `GPOG` (BGSGameplayOptionGroup): `EDID`, `NNAM` group title, `BNAM` byte (0 in most), `GOGL` = list of GPOF form IDs. A group with no parent shows up on its own in the menu.
 - No field links an option to a global or a game setting. Mods read them from Papyrus: `GameplayOption.GetValue()`, `RegisterForGameplayOptionChangedEvent()`, `Event OnGameplayOptionChanged(GameplayOption[] aChangedOptions)`, then `GameplayOption.NotifyGameplayOptionUpdateFinished()`. The game saves the chosen values.
-- Starfield RT's bridge: quest `SFRT_OptionsQuest` (start game enabled, `DNAM` 0x0111 as the CK writes) copies the options into globals; the DLL finds them with `TESForm::LookupByEditorID` (address ID 47403, present for 1.16.244) and reads `TESGlobal::value` (+0x40).
+- Starlight's bridge: quest `SFRT_OptionsQuest` (start game enabled, `DNAM` 0x0111 as the CK writes) copies the options into globals; the DLL finds them with `TESForm::LookupByEditorID` (address ID 47403, present for 1.16.244) and reads `TESGlobal::value` (+0x40).
 - A quest's `VMAD` needs no fragment section when the quest has no stage fragments: version 6, object format 2, script count, then per script name, flags byte, property count and properties (`name`, type 1 = object, status 1, `uint16 0, int16 -1 alias, uint32 formID`).
 - Record header: form version 0x0240. Group stamp 0x3186. TES4 flags 0x101 = master + light; light-plugin form IDs are 0x800–0xFFF.
 

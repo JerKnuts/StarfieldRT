@@ -1,4 +1,6 @@
-# Starfield RT 0.5.242
+# Starlight - Starfield Ray Tracing 0.5.264
+
+_Called "Starfield RT" (StarfieldRT.dll, GitHub repository StarfieldRT) before 0.5.264._
 
 An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global illumination** to Starfield, with optional **DLSS Ray Reconstruction**. It needs a DXR 1.1 GPU.
 
@@ -16,7 +18,7 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 | DLSS Ray Reconstruction | NVIDIA's AI denoiser runs in place of DLSS-SR whenever DLSS is on. Works with Frame Generation | Ctrl+Numpad 0 pauses it |
 
 - **F8** switches every RT effect off and back on, to compare with the game.
-- Every hotkey shows a short message on screen. The full key map is at the top of `StarfieldRT.ini`.
+- Every hotkey shows a short message on screen. The full key map is at the top of `Starlight.ini`.
 
 **Known limits:**
 - The beta blockers in [docs/PLAN.md](docs/PLAN.md) are still open: VRAM over long sessions, some wrong distant shadows, a bright tram at night, and photo mode.
@@ -32,24 +34,24 @@ An SFSE plugin that adds ray-traced **shadows, reflections, lamps and global ill
 
 ## Install (Mod Organizer 2)
 
-1. Put `StarfieldRT.dll` and `StarfieldRT.ini` in a mod at `SFSE\Plugins\`.
-2. For the in-game options, put `StarfieldRT.esm` at the mod's root and `Scripts\SFRT_OptionsQuest.pex` in its `Scripts\` folder. Both are in [dist/](dist/).
-3. Enable the mod, tick `StarfieldRT.esm` in the plugin list, and launch through SFSE.
+1. Put `Starlight.dll` and `Starlight.ini` in a mod at `SFSE\Plugins\`.
+2. For the in-game options, put `Starlight.esm` at the mod's root and `Scripts\SFRT_OptionsQuest.pex` in its `Scripts\` folder. Both are in [dist/](dist/).
+3. Enable the mod, tick `Starlight.esm` in the plugin list, and launch through SFSE.
 
 ## Settings
 
-- **In game:** Settings > Gameplay Options > **Starfield RT** has two options. Both apply live, are saved with the game, and need `StarfieldRT.esm`.
+- **In game:** Settings > Gameplay Options > **Starlight - Ray Tracing** has two options. Both apply live, are saved with the game, and need `Starlight.esm`.
   - **Ray Tracing** (On / Off; Off is the same as F8).
   - **Ray Tracing Quality** (Low / Medium / High / Ultra).
-- **Everything else:** `StarfieldRT.ini`, next to the DLL. Every setting is explained in the file. The quality levels (`iReflectionQuality`, `iShadowQuality`) set the individual values unless they are `-1` (custom).
+- **Everything else:** `Starlight.ini`, next to the DLL. Every setting is explained in the file. The quality levels (`iReflectionQuality`, `iShadowQuality`) set the individual values unless they are `-1` (custom).
 
 ## Logs and reporting problems
 
-- Plugin log: `Documents\My Games\Starfield\SFSE\Logs\Starfield RT.log`. It shows the settings, the scene size, `PERF` timing lines, and DRED reports after a GPU crash. Each game start moves the previous run's log to `Logs\Starfield RT Logs\`, named by the time that run ended. The newest 30 are kept.
+- Plugin log: `Documents\My Games\Starfield\SFSE\Logs\Starlight.log`. It shows the settings, the scene size, `PERF` timing lines, and DRED reports after a GPU crash. Each game start moves the previous run's log to `Logs\Starlight Logs\`, named by the time that run ended. The newest 30 are kept.
 - Crash logs: `Documents\My Games\Starfield\SFSE\Crashlogs\`
 - **Numpad .** (probe) logs what the ray through the crosshair hits and what blocks its sunlight. Take a screenshot at the same moment.
 - **Overlay** (**F7**, `[Overlay]`): a see-through, always-on-top window over the game with RT on/off, quality, fps, VRAM, RAM, the RT GPU time per pass, DLSS/RR/Frame Generation state, everything the soak monitor finds and every on-screen notification (newest first), and a second page (Ctrl+F7) listing every hotkey with its current setting. It never takes focus from the game; drag its title bar to move it (the position is saved), drag its bottom-right corner to resize it, and scroll with the mouse wheel. It needs borderless or windowed mode.
-- **Soak monitor** (for long test runs, `[Soak] bSoakMonitor=1`): a second log, `Logs\Starfield RT Logs\Soak <start time>.log`, with a heartbeat every second (frame times, GPU time per pass, memory, scene and character counts), every shadow pop and flicker it sees on screen with what changed in the scene at that moment, automatic probes, hitches, loads and Ray Reconstruction changes. **Alt+Numpad .** marks a moment you saw something. `py -3 tools\soak_report.py` turns the newest soak log into a report (`.md` and `.html` next to the log).
+- **Soak monitor** (for long test runs, `[Soak] bSoakMonitor=1`): a second log, `Logs\Starlight Logs\Soak <start time>.log`, with a heartbeat every second (frame times, GPU time per pass, memory, scene and character counts), every shadow pop and flicker it sees on screen with what changed in the scene at that moment, automatic probes, hitches, loads and Ray Reconstruction changes. **Alt+Numpad .** marks a moment you saw something. `py -3 tools\soak_report.py` turns the newest soak log into a report (`.md` and `.html` next to the log).
 - If something is missing, an on-screen warning says why once a save is loaded: a GPU without DXR 1.1 means RT stays off, and wrong Streamline files mean Ray Reconstruction stays off.
 
 ## Building
@@ -67,7 +69,7 @@ xmake f -p windows -a x64 -m release -y
 xmake -y
 ```
 
-Output: `build\windows\x64\release\StarfieldRT.dll`. Re-run the shader step whenever a file in `shaders/` changes. The generated headers are committed, so a C++-only change doesn't need it.
+Output: `build\windows\x64\release\Starlight.dll`. Re-run the shader step whenever a file in `shaders/` changes. The generated headers are committed, so a C++-only change doesn't need it.
 
 The Gameplay Options plugin and its script are built from source too:
 
@@ -107,7 +109,7 @@ In `tools/`, run with `py -3 -I` on a PIX C++ export (`pixtool open-capture <cap
 1. Install [PIX on Windows](https://devblogs.microsoft.com/pix/download/).
 2. Disable ReShade-based mods (any `dxgi.dll` proxy, including leftovers in MO2's Overwrite).
 3. Set `[Debug] bLoadPixGpuCapturer=1` and launch through MO2.
-4. Press **F10** in game. The capture goes to `Documents\StarfieldRT Captures\`.
+4. Press **F10** in game. The capture goes to `Documents\Starlight Captures\`.
 5. Set `bLoadPixGpuCapturer` back to 0 afterwards.
 
 ## Versioning
@@ -116,7 +118,7 @@ In `tools/`, run with `py -3 -I` on a PIX C++ export (`pixtool open-capture <cap
 
 ## License
 
-Starfield RT is free software under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)). It has to be: it compiles in [CommonLibSF](https://github.com/Starfield-Reverse-Engineering/CommonLibSF), which is GPL-3.0.
+Starlight is free software under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)). It has to be: it compiles in [CommonLibSF](https://github.com/Starfield-Reverse-Engineering/CommonLibSF), which is GPL-3.0.
 
 Third-party code in this repository:
 

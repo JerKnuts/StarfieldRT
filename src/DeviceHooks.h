@@ -61,6 +61,8 @@ namespace rt
     // 0.5.233: descriptors in [cpuStart, cpuStart + count) are never blanked (tables the water passes bind).
     void ProtectFromCubemapBlanking(SIZE_T cpuStart, UINT count);
     void EnableCubemapBlanking(bool on);
+    // 0.5.262: a glass material cube (single cubemap): blanked everywhere like the probe array, with `black` (6 slices)
+    void AddCubeBlanking(ID3D12Resource* cube, ID3D12Resource* black, DXGI_FORMAT format);
     std::uint64_t CubemapBlankCount();
     std::uint64_t CubemapKeptCount();  // 0.5.229: probe views written while blanking was suppressed on the thread
     // 0.5.131: no blanking for copies made on this thread while on (GatherIndirect: its ambient light needs the probes).

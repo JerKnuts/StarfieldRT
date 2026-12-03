@@ -91,6 +91,8 @@ float3 SunDirectionWorld()
 static uint g_shellInst = 0xFFFFFFFFu;
 // 0.5.242: the pixel is a character (the camera ray hit a character copy, hit group 2, at the depth distance).
 static bool g_pixelOnChar = false;
+// 0.5.243: the object the camera ray hit at this pixel (the shaded surface itself), or 0xFFFFFFFF.
+static uint g_pixelInst = 0xFFFFFFFFu;
 
 // 0.5.242: contact shadow from characters. The sun ray starts BiasBase (0.1 m) toward the sun from the ground, and skips
 // characters within kCharSelf 0.2 m of its start (so a character doesn't speckle its own body): together they cut the
@@ -124,10 +126,47 @@ bool CharContactShadow(float3 pw, float3 dir, float viewDist)
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
+// 0.5.243: contact shadow from any object, over the stretch the main sun ray skips (its start offset, BiasBase + per-km):
+// a chair's foot cast its shadow a couple of inches away from it (owner's tfc probe). From the depth point itself; front
+// faces only (a duplicate of the surface lying over it is seen from below = back face); not the shaded object itself, not
+// the first-person body, not coarse stand-ins (hit group 3); alpha tested.
+bool ContactShadow(float3 pw, float3 dir, float viewDist)
+{
+    RayDesc r;
+    r.Origin = pw + dir * (0.005f + viewDist * 0.0005f);
+    r.Direction = dir;
+    r.TMin = 0.0f;
+    r.TMax = BiasBase + viewDist * BiasPerUnit + 0.03f;
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
+    q.TraceRayInline(Scene, RAY_FLAG_NONE, kSolidMask, r);
+    uint c = 0;
+    while (q.Proceed())
+    {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+            continue;
+        const uint hg = q.CandidateInstanceContributionToHitGroupIndex();
+        if (hg == 1u || hg == 3u || q.CandidateInstanceID() == g_pixelInst)
+            continue;
+        if (++c > 16)
+        {
+            q.Abort();
+            break;
+        }
+        if (AlphaPasses(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            q.CommitNonOpaqueTriangleHit();
+    }
+    // opaque hits commit automatically: reject the shaded object itself and stand-ins there too
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        return false;
+    const uint hg = q.CommittedInstanceContributionToHitGroupIndex();
+    return q.CommittedInstanceID() != g_pixelInst && hg != 1u && hg != 3u;
+}
+
 float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fromTlas)
 {
     g_shellInst = 0xFFFFFFFFu;
     g_pixelOnChar = false;
+    g_pixelInst = 0xFFFFFFFFu;
     const float3 cam = PerSceneRows[0].xyz;
     const float3 dir = posRel / viewDist;
     // 0.5.176: search only around the depth distance, and skip plain glass (mask 0x02: the game doesn't write it to depth).
@@ -170,6 +209,7 @@ float3 ShadowRayOrigin(float3 posRel, float viewDist, float3 toSun, out bool fro
     {
         const float t = pq.CommittedRayT();
         g_pixelOnChar = pq.CommittedInstanceContributionToHitGroupIndex() == 2u;  // 0.5.242
+        if (abs(t - viewDist) < tol) g_pixelInst = pq.CommittedInstanceID();  // 0.5.243
         // 0.5.179: hit clearly in front of the depth point: the depth point is inside this object.
         if (t < viewDist - (0.02f + viewDist * 0.002f))
             g_shellInst = pq.CommittedInstanceID();
@@ -478,7 +518,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     // 0.5.242: contact shadow at characters' feet (see CharContactShadow), not on the characters themselves.
-    const bool charContact = !g_pixelOnChar && CharContactShadow(PerSceneRows[0].xyz + posRel, toSun, viewDist);
+    const bool charContact = !g_pixelOnChar && (CharContactShadow(PerSceneRows[0].xyz + posRel, toSun, viewDist) ||
+                                                ContactShadow(PerSceneRows[0].xyz + posRel, toSun, viewDist));  // 0.5.243
     if (!soft)
     {
         float t;

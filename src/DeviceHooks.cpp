@@ -244,7 +244,7 @@ namespace rt
                     return o->cpuStart < end && h->cpuStart < o->cpuStart + SIZE_T(o->count) * g_increment;
                 });
                 if (h->gpuStart && h->count >= 4096) {
-                    REX::INFO("Starfield RT: shader-visible CBV/SRV/UAV heap created: {} descriptors", h->count);
+                    REX::INFO("Starlight: shader-visible CBV/SRV/UAV heap created: {} descriptors", h->count);
                 }
                 g_heaps.push_back(std::move(h));
             }
@@ -365,11 +365,36 @@ namespace rt
                 if (cpu >= r.first && cpu < r.second) return true;
             return false;
         }
+        // 0.5.262: glass material cubes, blanked everywhere (fixed slots, written once each, read without a lock)
+        struct CubeBlank { std::atomic<ID3D12Resource*> cube{ nullptr }; ID3D12Resource* black = nullptr; DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN; };
+        CubeBlank g_cubeBlanks[256];
+        std::atomic<UINT> g_cubeBlankCount{ 0 };
+        std::mutex g_cubeBlankAddLock;
+        bool BlankIfMaterialCube(ID3D12Device* d, const BufferView* v, SIZE_T cpu)
+        {
+            if (v->viewDim != D3D12_SRV_DIMENSION_TEXTURECUBE) return false;
+            const UINT n = (std::min)(g_cubeBlankCount.load(std::memory_order_acquire), 256u);
+            for (UINT i = 0; i < n; ++i) {
+                if (g_cubeBlanks[i].cube.load(std::memory_order_relaxed) != v->texture) continue;
+                if (ProtectedSlot(cpu)) { g_blankKept.fetch_add(1, std::memory_order_relaxed); return true; }
+                D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+                sd.Format = g_cubeBlanks[i].format;
+                sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                sd.TextureCube.MipLevels = 1;
+                reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*,
+                    D3D12_CPU_DESCRIPTOR_HANDLE)>(g_orig[kCreateShaderResourceView])(d, g_cubeBlanks[i].black, &sd, D3D12_CPU_DESCRIPTOR_HANDLE{ cpu });
+                g_blankCount.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+            return false;
+        }
         void BlankIfProbe(ID3D12Device* d, Heap* heap, const BufferView* v, SIZE_T cpu)
         {
             if (t_noBlank && v && v->texture && v->texture == g_blankProbe.load(std::memory_order_relaxed) && g_blankOn.load(std::memory_order_relaxed))
                 g_blankKept.fetch_add(1, std::memory_order_relaxed);
             if (t_noBlank || !heap || !heap->gpuStart || !v || v->uav || !v->texture || !g_blankOn.load(std::memory_order_relaxed)) return;
+            if (BlankIfMaterialCube(d, v, cpu)) return;  // 0.5.262
             ID3D12Resource* probe = g_blankProbe.load(std::memory_order_relaxed);
             ID3D12Resource* black = g_blankBlack.load(std::memory_order_relaxed);
             if (!probe || !black || v->texture != probe || v->viewDim != D3D12_SRV_DIMENSION_TEXTURECUBEARRAY) return;
@@ -612,10 +637,10 @@ namespace rt
                     }
                     d10->Release();
                 }
-                REX::INFO("Starfield RT: CPU-writable buffer registry hooks: Device8 {}, Device10 {}", (newer & 1) ? "yes" : "no",
+                REX::INFO("Starlight: CPU-writable buffer registry hooks: Device8 {}, Device10 {}", (newer & 1) ? "yes" : "no",
                     (newer & 2) ? "yes" : "no");
                 g_ready = ok;
-                REX::INFO("Starfield RT: device {:p} created; descriptor hooks {} (increment {})", static_cast<void*>(device),
+                REX::INFO("Starlight: device {:p} created; descriptor hooks {} (increment {})", static_cast<void*>(device),
                     ok ? "installed" : "FAILED", g_increment);
             });
         }
@@ -640,9 +665,9 @@ namespace rt
                     settings1->Release();
                     g_dredMarks = true;
                 }
-                REX::INFO("Starfield RT: DRED on (auto-breadcrumbs and page-fault reporting) for crash diagnostics");
+                REX::INFO("Starlight: DRED on (auto-breadcrumbs and page-fault reporting) for crash diagnostics");
             } else {
-                REX::WARN("Starfield RT: DRED unavailable (D3D12GetDebugInterface failed)");
+                REX::WARN("Starlight: DRED unavailable (D3D12GetDebugInterface failed)");
             }
         }
 
@@ -684,10 +709,10 @@ namespace rt
         {
             int n = 0;
             for (; node && n < 12; node = node->pNext, ++n) {
-                REX::INFO("Starfield RT: DRED   {} allocation: {} '{}'", what, AllocTypeName(node->AllocationType),
+                REX::INFO("Starlight: DRED   {} allocation: {} '{}'", what, AllocTypeName(node->AllocationType),
                     node->ObjectNameA ? node->ObjectNameA : Narrow(node->ObjectNameW).c_str());
             }
-            if (!n) REX::INFO("Starfield RT: DRED   no {} allocations at the faulting address", what);
+            if (!n) REX::INFO("Starlight: DRED   no {} allocations at the faulting address", what);
         }
     }
 
@@ -700,6 +725,23 @@ namespace rt
         g_blankProbe = probeArray;
     }
     void EnableCubemapBlanking(bool on) { g_blankOn = on; }
+    void AddCubeBlanking(ID3D12Resource* cube, ID3D12Resource* black, DXGI_FORMAT format)
+    {
+        if (!cube || !black) return;
+        std::lock_guard lock(g_cubeBlankAddLock);
+        const UINT n = g_cubeBlankCount.load(std::memory_order_relaxed);
+        for (UINT i = 0; i < n; ++i)
+            if (g_cubeBlanks[i].cube.load(std::memory_order_relaxed) == cube) return;
+        if (n >= 256) return;
+        cube->AddRef();  // kept for the session: the pointer must not be reused by another texture
+        g_cubeBlanks[n].black = black;
+        g_cubeBlanks[n].format = format;
+        g_cubeBlanks[n].cube.store(cube, std::memory_order_relaxed);
+        g_cubeBlankCount.store(n + 1, std::memory_order_release);
+        if (n < 8 || n % 32 == 0)
+            REX::INFO("Starlight: [cubes] glass material cube {:p} (format {}) is blanked everywhere while RT reflections are on ({} so far)",
+                static_cast<void*>(cube), static_cast<int>(format), n + 1);
+    }
     void SuppressCubemapBlankingOnThisThread(bool on) { t_noBlank = on; }
     std::uint64_t CubemapBlankCount() { return g_blankCount.load(); }
     std::uint64_t CubemapKeptCount() { return g_blankKept.load(); }  // 0.5.229
@@ -775,7 +817,7 @@ namespace rt
         g_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
         g_vramPeak = (std::max)(g_vramPeak, local.CurrentUsage);
         constexpr double mb = 1.0 / 1048576.0;
-        REX::INFO("Starfield RT: VRAM ({}): {:.0f} of {:.0f} MB budget used ({:.0f}%), peak {:.0f} MB; shared {:.0f} MB", when,
+        REX::INFO("Starlight: VRAM ({}): {:.0f} of {:.0f} MB budget used ({:.0f}%), peak {:.0f} MB; shared {:.0f} MB", when,
             local.CurrentUsage * mb, local.Budget * mb, local.Budget ? 100.0 * local.CurrentUsage / local.Budget : 0.0, g_vramPeak * mb,
             shared.CurrentUsage * mb);
     }
@@ -823,19 +865,19 @@ namespace rt
         if (reason == S_OK) return false;
         if (g_removedLogged.exchange(true)) return true;
         LogVram(device, "at device removal");
-        REX::WARN("Starfield RT: GPU DEVICE REMOVED, reason {:#x} ({})", static_cast<unsigned>(reason),
+        REX::WARN("Starlight: GPU DEVICE REMOVED, reason {:#x} ({})", static_cast<unsigned>(reason),
             reason == DXGI_ERROR_DEVICE_HUNG ? "hung" : reason == DXGI_ERROR_DEVICE_RESET ? "reset" :
             reason == DXGI_ERROR_DRIVER_INTERNAL_ERROR ? "driver internal error" : reason == DXGI_ERROR_INVALID_CALL ? "invalid call" :
             reason == DXGI_ERROR_DEVICE_REMOVED ? "removed (page fault or similar)" : "other");
-        soak::Event("GPU", std::format("GPU DEVICE REMOVED, reason {:#x}: the DRED report is in Starfield RT.log", static_cast<unsigned>(reason)));  // 0.5.205
+        soak::Event("GPU", std::format("GPU DEVICE REMOVED, reason {:#x}: the DRED report is in Starlight.log", static_cast<unsigned>(reason)));  // 0.5.205
         ID3D12DeviceRemovedExtendedData* dred = nullptr;
         if (!g_dredOn || FAILED(device->QueryInterface(IID_PPV_ARGS(&dred))) || !dred) {
-            REX::WARN("Starfield RT: DRED data unavailable ({})", g_dredOn ? "QueryInterface failed" : "DRED not enabled");
+            REX::WARN("Starlight: DRED data unavailable ({})", g_dredOn ? "QueryInterface failed" : "DRED not enabled");
             return true;
         }
         D3D12_DRED_PAGE_FAULT_OUTPUT fault{};
         if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&fault))) {
-            REX::INFO("Starfield RT: DRED page fault at GPU VA {:#x}", fault.PageFaultVA);
+            REX::INFO("Starlight: DRED page fault at GPU VA {:#x}", fault.PageFaultVA);
             LogAllocations("existing", fault.pHeadExistingAllocationNode);
             LogAllocations("recently freed", fault.pHeadRecentFreedAllocationNode);
         }
@@ -875,10 +917,10 @@ namespace rt
         };
         const auto logList = [&](const std::string& name, const void* list, UINT done, UINT count, const D3D12_AUTO_BREADCRUMB_OP* hist,
                                  const D3D12_DRED_BREADCRUMB_CONTEXT* ctx, UINT nctx) {
-            REX::INFO("Starfield RT: DRED   unfinished command list '{}' ({:p}): {} of {} ops done", name, list, done, count);
+            REX::INFO("Starlight: DRED   unfinished command list '{}' ({:p}): {} of {} ops done", name, list, done, count);
             for (UINT i = done > 3 ? done - 3 : 0; i < count && i < done + 3; ++i) {
                 const char* on = opName(hist[i]);
-                REX::INFO("Starfield RT: DRED     op {}{}: {}", i, i == done ? " (<- GPU stopped here)" : "",
+                REX::INFO("Starlight: DRED     op {}{}: {}", i, i == done ? " (<- GPU stopped here)" : "",
                     on ? std::string(on) : std::to_string(static_cast<int>(hist[i])));
             }
             if (!ctx || !nctx) return;
@@ -888,10 +930,10 @@ namespace rt
                 if (ctx[k].BreadcrumbIndex <= done && (!last || ctx[k].BreadcrumbIndex >= last->BreadcrumbIndex)) last = &ctx[k];
                 if (all.size() < 1500) all += std::format(" [{}] {}", ctx[k].BreadcrumbIndex, Narrow(ctx[k].pContextString));
             }
-            if (last) REX::INFO("Starfield RT: DRED     last label before the stop: op {} '{}' ({} ops later)", last->BreadcrumbIndex,
+            if (last) REX::INFO("Starlight: DRED     last label before the stop: op {} '{}' ({} ops later)", last->BreadcrumbIndex,
                 Narrow(last->pContextString), done - last->BreadcrumbIndex);
-            else REX::INFO("Starfield RT: DRED     no label before the stop");
-            REX::INFO("Starfield RT: DRED     labels in this list:{}", all);
+            else REX::INFO("Starlight: DRED     no label before the stop");
+            REX::INFO("Starlight: DRED     labels in this list:{}", all);
         };
         int lists = 0;
         if (have1) {
@@ -925,14 +967,14 @@ namespace rt
         HMODULE sl = GetModuleHandleW(L"sl.interposer.dll");
         void* expected = sl ? reinterpret_cast<void*>(GetProcAddress(sl, "D3D12CreateDevice")) : nullptr;
         if (!expected || *slot != expected) {
-            REX::WARN("Starfield RT: D3D12CreateDevice import mismatch (slot {:p}, sl.interposer {:p}); device hooks skipped", *slot, expected);
+            REX::WARN("Starlight: D3D12CreateDevice import mismatch (slot {:p}, sl.interposer {:p}); device hooks skipped", *slot, expected);
             return false;
         }
         if (!PatchPointer(slot, reinterpret_cast<void*>(&H_D3D12CreateDevice), &g_origCreateDevice)) {
-            REX::WARN("Starfield RT: could not patch D3D12CreateDevice import ({})", GetLastError());
+            REX::WARN("Starlight: could not patch D3D12CreateDevice import ({})", GetLastError());
             return false;
         }
-        REX::INFO("Starfield RT: D3D12CreateDevice import hooked");
+        REX::INFO("Starlight: D3D12CreateDevice import hooked");
         return true;
     }
 
@@ -945,7 +987,7 @@ namespace rt
             std::uint32_t views = 0;
             for (std::uint32_t i = 0; i < h->count; ++i) views += h->views[i].valid() || h->views[i].texture ? 1u : 0u;
             const bool has = h->gpuStart && probeGpu >= h->gpuStart && probeGpu < h->gpuStart + UINT64(h->count) * g_increment;
-            REX::INFO("Starfield RT:   heap cpu {:#x} gpu {:#x} count {} views {}{}", h->cpuStart, h->gpuStart, h->count, views,
+            REX::INFO("Starlight:   heap cpu {:#x} gpu {:#x} count {} views {}{}", h->cpuStart, h->gpuStart, h->count, views,
                 has ? "  <- contains the handle" : "");
         }
     }
@@ -1035,7 +1077,7 @@ namespace rt
         for (auto& h : g_heaps) {
             shaderVisible += h->gpuStart != 0;
         }
-        REX::INFO("Starfield RT: descriptor tracking: {} CBV/SRV/UAV heaps ({} shader-visible), {} buffer SRVs seen, {} copy calls",
+        REX::INFO("Starlight: descriptor tracking: {} CBV/SRV/UAV heaps ({} shader-visible), {} buffer SRVs seen, {} copy calls",
             g_heaps.size(), shaderVisible, g_bufferViewsSeen.load(), g_copies.load());
     }
 }

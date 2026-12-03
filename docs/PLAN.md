@@ -1,4 +1,4 @@
-# Starfield RT: plan
+# Starlight: plan
 
 Target: Starfield 1.16.244 (Steam), an SFSE plugin built with xmake, CommonLibSF and C++23. Hardware baseline: DXR 1.1 (inline RayQuery). Dev machine: RTX 5080, 3440x1440.
 
@@ -18,7 +18,7 @@ Done and working in game:
 
 The beta (0.6.0) is on hold for the soak-test blockers below.
 
-## Beta release: "Starfield RT - Beta 0.6" on Nexus (decided 2026-11-24)
+## Beta release: "Starlight - Beta 0.6" on Nexus (decided 2026-11-24)
 
 Why: another modder is posting RT screenshots, so the first working release becomes the reference. Ship a clearly labelled beta, not a dev build. 0.6.0 is the beta (bump B per AGENTS.md).
 
@@ -41,7 +41,7 @@ Why: another modder is posting RT screenshots, so the first working release beco
    - Outdoors is still to do.
    - Recommend DLSS Quality, not DLAA.
 6. **Packaging.**
-   - Contents: StarfieldRT.dll, StarfieldRT.ini, StarfieldRT.esm, the script, and a readme.
+   - Contents: Starlight.dll, Starlight.ini, Starlight.esm, the script, and a readme.
    - **Set `[Soak] bSoakMonitor=0` in the shipped ini** (it is on in `dist/` for the soak run).
    - Streamline 2.14.16 requirement. Check what NVIDIA's licences allow us to bundle: Streamline is MIT, but `nvngx_*` has its own terms.
    - MO2/Vortex guide, including the Root Builder pitfall: mixed Streamline versions crash at start-up.

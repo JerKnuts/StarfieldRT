@@ -172,7 +172,8 @@ namespace rt
         D3D12_GPU_VIRTUAL_ADDRESS counts, D3D12_GPU_DESCRIPTOR_HANDLE table, bool& switchOff);
     bool ToggleLocalLights();
     float CycleLocalLights();  // 0.5.192: Numpad 5, 100% -> 50% -> 25% -> off
-    float LocalLightScaleNow();  // 0.5.206: overlay (0 = off)
+    float LocalLightScaleNow();
+    bool ToggleSkipFlashlight();  // 0.5.254: debug: leave the flashlight out of the RT lamps (Alt+Numpad 2)  // 0.5.206: overlay (0 = off)
     bool ToggleOffscreenProbeFloor();  // 0.5.32: Ctrl+Numpad 5
     // 0.2.62: F8: the next thin-glass pass logs what it hits at the screen centre (instance + material record).
     void RequestGlassDump();

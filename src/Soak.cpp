@@ -844,7 +844,7 @@ namespace rt::soak
         g_ini = ini;
         if (!s.enabled) return;
         std::error_code ec;
-        const auto dir = logDir / L"Starfield RT Logs";
+        const auto dir = logDir / L"Starlight Logs";
         std::filesystem::create_directories(dir, ec);
         SYSTEMTIME st{};
         GetLocalTime(&st);
@@ -862,19 +862,19 @@ namespace rt::soak
         g_file = _wfopen(path.c_str(), L"wb");
         g_fileName = path.filename().string();
         if (!g_file) {
-            REX::WARN("Starfield RT: [soak] could not create {}", path.string());
+            REX::WARN("Starlight: [soak] could not create {}", path.string());
             return;
         }
         g_start = Clock::now();
         g_lastHb = g_start;
         QueryPerformanceFrequency(&g_qpf);
         g_on = true;
-        Write("START", std::format("Starfield RT {} soak monitor: heartbeat every second; watchers 48x27 on the sun shadow (step {:.0f}%), RT reflections, "
+        Write("START", std::format("Starlight {} soak monitor: heartbeat every second; watchers 48x27 on the sun shadow (step {:.0f}%), RT reflections, "
                                    "GI and lamp lighting (step {:.1f} stops), lined up for camera turns; probe sweep every {} s; pictures at least {} s apart "
                                    "(at most {}). Log format: wall time | seconds since start | frame | tag | text",
             DllVersion(), s.popStep * 100.0f, s.lightStep, s.sweepSeconds, s.pictureGapSeconds, s.maxPictures));
         overlay::Notify("SOAK", std::format("soak monitor recording to {}", g_fileName));
-        REX::INFO("Starfield RT: [soak] soak monitor on: {}", path.string());
+        REX::INFO("Starlight: [soak] soak monitor on: {}", path.string());
         SettingsSnapshot("start");
     }
 

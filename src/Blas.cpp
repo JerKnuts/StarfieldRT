@@ -40,7 +40,7 @@ namespace rt
         constexpr std::uint32_t kBindlessFirst = 32768;
         constexpr std::uint32_t kMeshStride = 52;
         // frames before releasing replaced GPU buffers. 0.5.5: 30 -> 120. Both 0.5.3/0.5.4 load hangs were a page fault on a
-        // just-freed "StarfieldRT buffer" during an acceleration-structure build, ~0.2 s after the TLAS buffers were swapped.
+        // just-freed "Starlight buffer" during an acceleration-structure build, ~0.2 s after the TLAS buffers were swapped.
         constexpr std::uint64_t kGraveyardFrames = 120;
         constexpr std::uint32_t kPoolFirstSlot = 14;    // bindless slots 14.. are 16 MB windows of the pool
         constexpr std::uint64_t kPoolWindow = 16ull * 1024 * 1024;
@@ -203,7 +203,7 @@ namespace rt
             if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&r)))) {
                 return nullptr;
             }
-            r->SetName(state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE ? L"StarfieldRT acceleration structure" : L"StarfieldRT buffer");
+            r->SetName(state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE ? L"Starlight acceleration structure" : L"Starlight buffer");
             return r;
         }
 
@@ -376,18 +376,18 @@ namespace rt
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
                 FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_staging.rootSig)))) {
-                REX::WARN("Starfield RT: geometry copy root signature failed; BLAS builds disabled");
+                REX::WARN("Starlight: geometry copy root signature failed; BLAS builds disabled");
                 return false;
             }
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
             pd.pRootSignature = g_staging.rootSig.Get();
             pd.CS = { g_CopyGeometryCS, sizeof(g_CopyGeometryCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_staging.pso)))) {
-                REX::WARN("Starfield RT: geometry copy pipeline failed; BLAS builds disabled");
+                REX::WARN("Starlight: geometry copy pipeline failed; BLAS builds disabled");
                 return false;
             }
             g_staging.failed = false;
-            REX::INFO("Starfield RT: geometry staging ready ({} x {} MB): BLAS builds read sanitized copies", kStagingRing,
+            REX::INFO("Starlight: geometry staging ready ({} x {} MB): BLAS builds read sanitized copies", kStagingRing,
                 kStagingBytes / 1048576);
             return true;
         }
@@ -507,7 +507,7 @@ namespace rt
                 }
                 if (g_totalBytes + info.ResultDataMaxSizeInBytes > budget) {
                     if (!g_budgetWarned) {
-                        REX::WARN("Starfield RT: BLAS memory budget ({} MB) reached; raise [RT] iBlasBudgetMB", g_settings.budgetMB);
+                        REX::WARN("Starlight: BLAS memory budget ({} MB) reached; raise [RT] iBlasBudgetMB", g_settings.budgetMB);
                         g_budgetWarned = true;
                     }
                     e.buildKey = {};  // retry on a later scan if memory frees up
@@ -726,7 +726,7 @@ namespace rt
             else if (used < 0.82f && g_vramScale < 1.0f)
                 g_vramScale = (std::min)(1.0f, g_vramScale * 1.1f);
             if (g_vramScale != before)
-                REX::INFO("Starfield RT: VRAM {:.0f}% of budget: RT scene range x{:.2f} (size cut x{:.2f})", used * 100.0f, g_vramScale,
+                REX::INFO("Starlight: VRAM {:.0f}% of budget: RT scene range x{:.2f} (size cut x{:.2f})", used * 100.0f, g_vramScale,
                     1.0f / g_vramScale);
             return g_vramScale;
         }
@@ -737,13 +737,13 @@ namespace rt
         void LogNearDump(const std::uint32_t* d)
         {
             const std::uint32_t n = d[4];
-            REX::INFO("Starfield RT: [near] {} instance record(s) within 1.5 m of the camera{}", n, n > 48 ? " (first 48 listed)" : "");
+            REX::INFO("Starlight: [near] {} instance record(s) within 1.5 m of the camera{}", n, n > 48 ? " (first 48 listed)" : "");
             for (std::uint32_t i = 0; i < (std::min)(n, 48u); ++i) {
                 const std::uint32_t* e = d + 16 + i * 16;
                 float f[9];
                 std::memcpy(f, e + 4, sizeof(f));
                 const std::uint32_t pk = e[3];
-                REX::INFO("Starfield RT: [near]   record {} mesh {} bones {}: {} {}, hit group {}{}{}{}, half-size {:.2f} m, {:.2f} m from camera, "
+                REX::INFO("Starlight: [near]   record {} mesh {} bones {}: {} {}, hit group {}{}{}{}, half-size {:.2f} m, {:.2f} m from camera, "
                           "camera - origin ({:.2f}, {:.2f}, {:.2f}), rotation ({:.3f}, {:.3f}, {:.3f}, {:.3f})",
                     e[0], e[2], e[1], (pk >> 16) & 1u ? "IN TLAS" : "left out", (pk & 8u) ? "non-opaque" : "opaque", (pk >> 8) & 0xFFu,
                     (pk >> 8) & 0xFFu ? ((pk >> 8) & 0xFFu) == 1u ? " (PLAYER: skipped by reflections)" : " (character)" : "",
@@ -802,14 +802,14 @@ namespace rt
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, &error)) ||
                 FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_skin.rootSig)))) {
-                REX::WARN("Starfield RT: skinning root signature failed: {}", error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
+                REX::WARN("Starlight: skinning root signature failed: {}", error ? static_cast<const char*>(error->GetBufferPointer()) : "?");
                 return false;
             }
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
             pd.pRootSignature = g_skin.rootSig.Get();
             pd.CS = { g_SkinVerticesCS, sizeof(g_SkinVerticesCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_skin.pso)))) {
-                REX::WARN("Starfield RT: skinning pipeline failed");
+                REX::WARN("Starlight: skinning pipeline failed");
                 return false;
             }
             g_skin.cands = CreateGpuBuffer(device, kSkinCandBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -842,7 +842,7 @@ namespace rt
                 std::memset(m, 0xFF, kSkinAddrOffset);
                 std::memset(static_cast<std::uint8_t*>(m) + kSkinAddrOffset, 0, kSkinSlotsMax * 8);
             }
-            REX::INFO("Starfield RT: skinned-character support ready ({} slots within {} units)",
+            REX::INFO("Starlight: skinned-character support ready ({} slots within {} units)",
                 (std::min)(static_cast<std::uint32_t>((std::max)(g_settings.skinSlots, 0)), kSkinSlotsMax), g_settings.skinRadius);
             return true;
         }
@@ -877,6 +877,12 @@ namespace rt
                 const std::uint64_t f = g_skinBounds.frame[ring];
                 const std::uint32_t stamp = static_cast<std::uint32_t>(f + 1);
                 const std::uint8_t* bank = g_skinBounds.mapped[ring] + (stamp & 1u) * 4096;
+                // 0.5.245: per character, the lowest point of its copy (all its parts) relative to its origin, logged every
+                // 600 frames for the nearest 8: if the copy floats above where the game puts its feet, its shadow starts away
+                // from them (owner: "feet and shadows still don't meet" after the 0.5.242/0.5.243 contact rays).
+                static std::uint64_t s_feetLog = 0;
+                const bool feetLog = frame - s_feetLog >= 600;
+                std::unordered_map<std::uint32_t, std::pair<float, float>> feet;  // instance -> (lowest z, distance)
                 for (std::uint32_t s = 0; s < 128; ++s) {
                     if (g_skinBounds.inst[ring][s] == ~0u) continue;
                     std::int32_t e[8];
@@ -907,13 +913,26 @@ namespace rt
                     if (soak::Enabled() && soak::GetSettings().characterSizes)
                         soak::NoteCharacterBounds(f, g_skinBounds.inst[ring][s], g_skinBounds.mesh[ring][s], s, g_skinBounds.dist[ring][s],
                             ext, static_cast<std::uint32_t>(e[7]));
+                    if (feetLog && e[1] <= e[4]) {
+                        auto [it, added] = feet.try_emplace(g_skinBounds.inst[ring][s], e[3] / 100.0f, g_skinBounds.dist[ring][s]);
+                        if (!added) it->second.first = (std::min)(it->second.first, e[3] / 100.0f);
+                    }
+                }
+                if (feetLog && !feet.empty()) {
+                    s_feetLog = frame;
+                    std::vector<std::pair<std::uint32_t, std::pair<float, float>>> v(feet.begin(), feet.end());
+                    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.second < b.second.second; });
+                    std::string line;
+                    for (std::size_t i = 0; i < v.size() && i < 8; ++i)
+                        line += std::format(" | inst {} at {:.1f} m: lowest point {:+.3f}", v[i].first, v[i].second.second, v[i].second.first);
+                    REX::INFO("Starlight: [chars] copies' lowest point relative to their origin (object units; ~0 = feet at the origin){}", line);
                 }
                 g_skinBounds.frame[ring] = 0;
                 if (g_guardBoxes.size() > 8192)  // characters not seen for a minute
                     std::erase_if(g_guardBoxes, [frame](const auto& kv) { return kv.second.last + 3600 < frame; });
                 if (frame - g_guardLastLog >= 600 && g_guardPulled) {
                     g_guardLastLog = frame;
-                    REX::INFO("Starfield RT: [chars] shadow copy guard: {} vertices pulled back in {} copy-frames so far", g_guardPulled, g_guardFrames);
+                    REX::INFO("Starlight: [chars] shadow copy guard: {} vertices pulled back in {} copy-frames so far", g_guardPulled, g_guardFrames);
                 }
             }
             for (auto& s : g_skin.slots) s.builtThisFrame = false;
@@ -926,7 +945,7 @@ namespace rt
                     const auto* d = static_cast<const std::uint8_t*>(m);
                     std::uint32_t lastMove;
                     std::memcpy(&lastMove, d + 4096, 4);
-                    REX::INFO("Starfield RT: [skin] probe: {} skinned copies in the RT scene (last pose change at frame {})",
+                    REX::INFO("Starlight: [skin] probe: {} skinned copies in the RT scene (last pose change at frame {})",
                         g_skinDump.rows.size(), lastMove);
                     std::vector<SkinDumpRow> rows = g_skinDump.rows;
                     std::sort(rows.begin(), rows.end(), [](const SkinDumpRow& a, const SkinDumpRow& b) { return a.dist < b.dist; });
@@ -937,10 +956,10 @@ namespace rt
                         std::string ins, lod;
                         for (int i = 0; i < 24; ++i) ins += std::format(" {:08x}", w[i]);
                         for (int i = 24; i < 44; ++i) lod += std::format(" {:08x}", w[i]);
-                        REX::INFO("Starfield RT: [skin]   instance {} mesh {} verts {} tris {} dist {:.2f} | frozen-while-others-moved {}{}",
+                        REX::INFO("Starlight: [skin]   instance {} mesh {} verts {} tris {} dist {:.2f} | frozen-while-others-moved {}{}",
                             r.instance, r.mesh, r.verts, r.tris, r.dist, st[3], st[4] == r.instance ? "" : " (state of another instance)");
-                        REX::INFO("Starfield RT: [skin]     inst{}", ins);
-                        REX::INFO("Starfield RT: [skin]     lod {}", lod);
+                        REX::INFO("Starlight: [skin]     inst{}", ins);
+                        REX::INFO("Starlight: [skin]     lod {}", lod);
                     }
                     const D3D12_RANGE none{ 0, 0 };
                     g_skinDump.readback->Unmap(0, &none);
@@ -1141,7 +1160,7 @@ namespace rt
             if (frame % 600 == 0) {  // 0.5.185
                 const auto& st = g_charStats;
                 if (st.gains || st.handovers || st.drops || st.meshChanges || st.badMesh || st.allocFails || st.overCapFrames)
-                    REX::INFO("Starfield RT: [chars] last 600 frames: {} new shadow copies, {} handed to another character, {} dropped, {} mesh changes, "
+                    REX::INFO("Starlight: [chars] last 600 frames: {} new shadow copies, {} handed to another character, {} dropped, {} mesh changes, "
                               "{} unusable meshes, {} allocation failures, {} frame(s) with characters over the {} slots; up to {} nearby, {} copies",
                         st.gains, st.handovers, st.drops, st.meshChanges, st.badMesh, st.allocFails, st.overCapFrames, slotCount, st.maxCands, st.maxActive);
                 g_charStats = {};
@@ -1151,18 +1170,18 @@ namespace rt
                 std::lock_guard lock(g_charLock);
                 std::uint32_t n = 0;
                 for (const auto& e : g_charEvents) if (now - e.at <= std::chrono::seconds(8)) ++n;
-                REX::INFO("Starfield RT: [mark] character events in the last 8 s: {} (frame {}, {} nearby, {} shadow copies)", n, frame, cands.size(), active.size());
+                REX::INFO("Starlight: [mark] character events in the last 8 s: {} (frame {}, {} nearby, {} shadow copies)", n, frame, cands.size(), active.size());
                 soak::Line("MARK", std::format("character slot events in the last 8 s: {} (frame {}, {} nearby, {} shadow copies)", n, frame, cands.size(), active.size()));
                 for (const auto& e : g_charEvents) {
                     if (now - e.at > std::chrono::seconds(8)) continue;
-                    REX::INFO("Starfield RT: [mark]   {:.1f} s ago (frame {}): {}",
+                    REX::INFO("Starlight: [mark]   {:.1f} s ago (frame {}): {}",
                         std::chrono::duration<float>(now - e.at).count(), e.frame, e.text);
                     soak::Line("MARK", std::format("  chars {:.1f} s ago (frame {}): {}", std::chrono::duration<float>(now - e.at).count(), e.frame, e.text));
                 }
                 for (const auto* s : active) {
                     float d = -1.0f;
                     for (const auto& c : cands) if (c.instance == s->instance) { d = c.dist; break; }
-                    REX::INFO("Starfield RT: [mark]   now: slot {} instance {} mesh {} ({} verts) {}", static_cast<std::uint32_t>(s - g_skin.slots),
+                    REX::INFO("Starlight: [mark]   now: slot {} instance {} mesh {} ({} verts) {}", static_cast<std::uint32_t>(s - g_skin.slots),
                         s->instance, s->mesh, s->vcount, d >= 0.0f ? std::format("{:.1f} m", d) : std::string("(not a candidate this frame)"));
                 }
             }
@@ -1305,7 +1324,7 @@ namespace rt
             writeTable();
             if (frame - g_skin.lastLog >= 600) {
                 g_skin.lastLog = frame;
-                REX::INFO("Starfield RT: skinned characters: {} candidates within {} units, {} in the RT scene, {} skinned BLAS builds so far",
+                REX::INFO("Starlight: skinned characters: {} candidates within {} units, {} in the RT scene, {} skinned BLAS builds so far",
                     cands.size(), g_settings.skinRadius, active.size(), g_skin.built);
             }
         }
@@ -1344,14 +1363,14 @@ namespace rt
             ComPtr<ID3DBlob> blob, error;
             if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
                 FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_tlas.rootSig)))) {
-                REX::WARN("Starfield RT: TLAS instance root signature failed");
+                REX::WARN("Starlight: TLAS instance root signature failed");
                 return false;
             }
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
             pd.pRootSignature = g_tlas.rootSig.Get();
             pd.CS = { g_BuildInstancesCS, sizeof(g_BuildInstancesCS) };
             if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_tlas.pso)))) {
-                REX::WARN("Starfield RT: TLAS instance pipeline failed");
+                REX::WARN("Starlight: TLAS instance pipeline failed");
                 return false;
             }
             // 0.2.2: active-instance counter and its read-back ring.
@@ -1368,7 +1387,7 @@ namespace rt
                 if (FAILED(device->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                         IID_PPV_ARGS(&g_tlas.counterReadback[i]))) ||
                     FAILED(g_tlas.counterReadback[i]->Map(0, nullptr, &m)) || !m) {
-                    REX::WARN("Starfield RT: TLAS counter read-back failed");
+                    REX::WARN("Starlight: TLAS counter read-back failed");
                     return false;
                 }
                 g_tlas.counterMapped[i] = static_cast<const std::uint32_t*>(m);
@@ -1442,14 +1461,14 @@ namespace rt
             g_tlas.result = CreateGpuBuffer(device5, info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
             g_tlas.scratch = CreateGpuBuffer(device5, info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             if (!g_tlas.descs || !g_tlas.result || !g_tlas.scratch) {
-                REX::WARN("Starfield RT: TLAS buffer allocation failed ({} instances)", instances);
+                REX::WARN("Starlight: TLAS buffer allocation failed ({} instances)", instances);
                 g_tlas.capacity = 0;
                 return false;
             }
             g_tlas.capacity = instances;
             g_tlas.resultBytes = info.ResultDataMaxSizeInBytes;
             g_tlas.scratchBytes = info.ScratchDataSizeInBytes;
-            REX::INFO("Starfield RT: TLAS buffers for {} instances: result {:.1f} MB, scratch {:.1f} MB, descriptors {:.1f} MB (asked for {}, "
+            REX::INFO("Starlight: TLAS buffers for {} instances: result {:.1f} MB, scratch {:.1f} MB, descriptors {:.1f} MB (asked for {}, "
                       "{} active at the last count, frame {})", instances, info.ResultDataMaxSizeInBytes / 1048576.0,
                 info.ScratchDataSizeInBytes / 1048576.0, instances * 64 / 1048576.0, requested, g_tlas.activeCount, frame);
             return true;
@@ -1565,7 +1584,7 @@ namespace rt
                         std::memcpy(&ty, &w[9], 4);
                         std::memcpy(&tz, &w[10], 4);
                         std::memcpy(&sc, &w[11], 4);
-                        REX::INFO("Starfield RT: [watch] frame {}: record {} {}: {}, mesh {}, hit group {}, BLAS {:#x}, size {:.1f}, flags {:#x}, "
+                        REX::INFO("Starlight: [watch] frame {}: record {} {}: {}, mesh {}, hit group {}, BLAS {:#x}, size {:.1f}, flags {:#x}, "
                                   "at ({:.1f}, {:.1f}, {:.1f}) scale {:.3f}; {}",
                             frame - kRing, g_watchRecord.load() - 1, w[0] ? "seen" : "NOT SEEN", w[1] ? "accepted" : "REJECTED", w[2], w[3],
                             (std::uint64_t(w[5]) << 32) | w[4], k, w[7], tx, ty, tz, sc,
@@ -1583,7 +1602,7 @@ namespace rt
                             const auto d = g_tlas.lodSwaps[f], u = g_tlas.lodSwaps[16 + f], r = g_tlas.lodSwaps[32 + f];
                             if (d | u | r) line += std::format(" | family {}: {} down, {} up, {} reloaded", f, d, u, r);
                         }
-                        REX::INFO("Starfield RT: [lodswap] last 600 frames, objects within 150 m{}", line.empty() ? std::string(": none") : line);
+                        REX::INFO("Starlight: [lodswap] last 600 frames, objects within 150 m{}", line.empty() ? std::string(": none") : line);
                         std::memset(g_tlas.lodSwaps, 0, sizeof(g_tlas.lodSwaps));
                         g_tlas.lodSwapFrames = 0;
                     }
@@ -1593,7 +1612,7 @@ namespace rt
                 if (logged < 300 && VerboseLog() && RtFadeIn() >= 1.0f &&
                     (g_tlas.activeCount != lastActive || nearCount != lastNear || g_tlas.sizeCulled != lastSmall)) {
                     ++logged;
-                    REX::INFO("Starfield RT: [scene] frame {}: {} instances ({} within 50 m, {} at 50-200 m), {} left out as too small, {} glass",
+                    REX::INFO("Starlight: [scene] frame {}: {} instances ({} within 50 m, {} at 50-200 m), {} left out as too small, {} glass",
                         frame - kRing, g_tlas.activeCount, nearCount, g_tlas.breakdown[1], g_tlas.sizeCulled, g_tlas.glassCount);
                     lastActive = g_tlas.activeCount;
                     lastNear = nearCount;
@@ -1624,9 +1643,9 @@ namespace rt
                         IID_PPV_ARGS(&g_tlas.lodPrev)))) {
                     g_tlas.lodPrev.Reset();  // 0.5.201: diag stays on for hashing; the census bit is cleared below
                     s_lodPrevFailed = true;  // 0.5.204 (re-audit): no retry every frame
-                    REX::WARN("Starfield RT: per-object state buffer (16 MB) could not be created; scene hold, census and soak journal off");
+                    REX::WARN("Starlight: per-object state buffer (16 MB) could not be created; scene hold, census and soak journal off");
                 } else {
-                    g_tlas.lodPrev->SetName(L"StarfieldRT detail-swap census");  // 0.5.204: was called on the null pointer after a failure
+                    g_tlas.lodPrev->SetName(L"Starlight detail-swap census");  // 0.5.204: was called on the null pointer after a failure
                 }
             }
             if (!EnsureAddressRing(device5, meshCount, frame) || !EnsureTlasBuffers(device5, limit, frame)) {
@@ -1670,7 +1689,7 @@ namespace rt
             const float maxExtent = static_cast<float>((std::max)(g_settings.tlasMaxExtent, 1));
             std::memcpy(&consts[4], &maxExtent, 4);
             if (g_tlas.builds % 600 == 0) {
-                REX::INFO("Starfield RT: materials: standard (+{}) {} entries{}, vegetation (+{}) {} entries{}, alpha test {}",
+                REX::INFO("Starlight: materials: standard (+{}) {} entries{}, vegetation (+{}) {} entries{}, alpha test {}",
                     kTableMaterials, materialCount, haveMaterials ? "" : " (NOT FOUND)", kTableVegMaterials, vegCount,
                     haveVeg ? "" : " (NOT FOUND)", g_settings.alphaTest ? "on" : "off");
             }
@@ -1843,7 +1862,7 @@ namespace rt
                 if (FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &o3, sizeof(o3))) ||
                     !(o3.WriteBufferImmediateSupportFlags & D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT)) {
                     g_markOff = true;
-                    REX::WARN("Starfield RT: GPU completion markers not supported on direct command lists: falling back to frame/time delays");
+                    REX::WARN("Starlight: GPU completion markers not supported on direct command lists: falling back to frame/time delays");
                     return;
                 }
                 D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
@@ -1858,12 +1877,12 @@ namespace rt
                     FAILED(g_markBuf->Map(0, nullptr, &m)) || !m) {
                     g_markBuf.Reset();
                     g_markOff = true;
-                    REX::WARN("Starfield RT: GPU completion markers unavailable: falling back to frame/time delays");
+                    REX::WARN("Starlight: GPU completion markers unavailable: falling back to frame/time delays");
                     return;
                 }
                 std::memset(m, 0, 256);
                 g_marks.store(static_cast<const volatile std::uint32_t*>(m));
-                REX::INFO("Starfield RT: GPU completion markers ready (resource reuse waits for the GPU)");
+                REX::INFO("Starlight: GPU completion markers ready (resource reuse waits for the GPU)");
             }
         }
         D3D12_WRITEBUFFERIMMEDIATE_PARAMETER p{ g_markBuf->GetGPUVirtualAddress() + slot * 4, static_cast<UINT>(frame) };
@@ -1917,7 +1936,7 @@ namespace rt
                 // A pass whose marker is 300+ frames behind: a command list the game never executed (dropped). Waiting on it
                 // would stop RT for good, so it no longer counts. Logged, since it is also the one case without proof.
                 if (g_markStuckLogs.fetch_add(1) < 10)
-                    REX::WARN("Starfield RT: [gpu] marker slot {} is {} frames behind (recorded {}, GPU {}): treated as never executed", s, rec - gpu, rec, gpu);
+                    REX::WARN("Starlight: [gpu] marker slot {} is {} frames behind (recorded {}, GPU {}): treated as never executed", s, rec - gpu, rec, gpu);
                 continue;
             }
             if (gpu < frame) {
@@ -1952,7 +1971,7 @@ namespace rt
     void WatchInstanceRecord(std::uint32_t record)  // 0.5.172
     {
         if (g_watchRecord.exchange(record + 1) != record + 1)
-            REX::INFO("Starfield RT: [watch] now watching instance record {} (the probe's sun blocker)", record);
+            REX::INFO("Starlight: [watch] now watching instance record {} (the probe's sun blocker)", record);
     }
 
     float RtFadeIn()
@@ -2008,7 +2027,7 @@ namespace rt
             static std::uint64_t s_waitLog = 0;
             if (frame - s_waitLog >= 600) {
                 s_waitLog = frame;
-                REX::INFO("Starfield RT: [gpu] frame {}: the GPU hasn't finished frame {} yet: scene build skipped this frame", frame, frame - kRing);
+                REX::INFO("Starlight: [gpu] frame {}: the GPU hasn't finished frame {} yet: scene build skipped this frame", frame, frame - kRing);
                 soak::Event("GPU", std::format("frame {}: the GPU hasn't finished frame {} yet: scene build skipped (logged once per 600 frames)", frame, frame - kRing));
             }
             return false;
@@ -2030,13 +2049,13 @@ namespace rt
         // 0.5.111: scene table dump for an unknown material family (requested by the crosshair probe).
         if (const std::uint32_t req = g_tableDumpReq.exchange(0); req & 0x80000000u) {
             const std::uint32_t family = (req >> 16) & 0x1Fu, material = req & 0x7FFFu;
-            REX::INFO("Starfield RT: [tables] family {} material {}: entry {} of every CPU-readable structured buffer in the scene table",
+            REX::INFO("Starlight: [tables] family {} material {}: entry {} of every CPU-readable structured buffer in the scene table",
                 family, material, material);
             for (std::uint32_t slot = 0; slot < 64; ++slot) {
                 BufferView v{};
                 if (!LookupGpuTableAny(table, slot, v)) continue;
                 if (v.cbv || !v.resource) {
-                    REX::INFO("Starfield RT: [tables]   +{}: {} ({} bytes)", slot, v.cbv ? "CBV" : "texture or null", v.sizeBytes);
+                    REX::INFO("Starlight: [tables]   +{}: {} ({} bytes)", slot, v.cbv ? "CBV" : "texture or null", v.sizeBytes);
                     continue;
                 }
                 const std::uint32_t stride = v.stride ? v.stride : 0u;
@@ -2055,7 +2074,7 @@ namespace rt
                         v.resource->Unmap(0, &none);
                     }
                 }
-                REX::INFO("Starfield RT: [tables]   +{}: stride {}, {} bytes ({} entries){}{}", slot, stride, v.sizeBytes,
+                REX::INFO("Starlight: [tables]   +{}: stride {}, {} bytes ({} entries){}{}", slot, stride, v.sizeBytes,
                     stride ? v.sizeBytes / stride : 0, mapped ? ": " : (stride ? " (not CPU-readable or too small)" : " (raw)"), words);
             }
         }
@@ -2101,7 +2120,7 @@ namespace rt
                 else if (s_wasSettling || g_settleEndNs.load() == 0)
                     g_settleEndNs = (std::max)(1ll, static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count()));
                 if (!settling && s_wasSettling)
-                    REX::INFO("Starfield RT: RT effects back after {:.1f} s (loading and settling, {:.0f} fps rendered)",
+                    REX::INFO("Starlight: RT effects back after {:.1f} s (loading and settling, {:.0f} fps rendered)",
                         std::chrono::duration<float>(now - s_offSince).count(), g_fps);
                 s_wasSettling = settling;
             }
@@ -2118,7 +2137,7 @@ namespace rt
             if (loading != g_sceneLoading.exchange(loading)) {
                 ForgetReflectionInputs();  // 0.2.63: inputs remembered from before (or during) the load point at freed buffers
                 g_quietUntil = frame + WaitFrames(180, g_settleSeconds, 45);  // 0.3.7: 180 frames; 0.5.103: at most 2 s (at least 45 frames); 0.5.106: ini
-                REX::INFO("Starfield RT: scene {} ({} BLAS builds queued, {} records settling): RT shadows {}", loading ? "loading" : "ready",
+                REX::INFO("Starlight: scene {} ({} BLAS builds queued, {} records settling): RT shadows {}", loading ? "loading" : "ready",
                     g_queue.size(), g_scanStats.settling, loading ? "paused" : "resumed");
             }
         }
@@ -2133,22 +2152,22 @@ namespace rt
             g_lastLog = frame;
             std::size_t live = 0;
             for (const auto& e : g_entries) live += e.built;
-            REX::INFO("Starfield RT: BLAS: {} live ({:.1f} MB), {} built total, {} queued, {} failed, {} skipped, {} stale, "
+            REX::INFO("Starlight: BLAS: {} live ({:.1f} MB), {} built total, {} queued, {} failed, {} skipped, {} stale, "
                       "{} out of bounds, scratch {:.1f} MB, mesh table {} slots, {} fast-laned (wanted near the camera)",
                 live, g_totalBytes / 1048576.0, g_built, g_queue.size(), g_failed, g_skipped, g_stale, g_outOfBounds,
                 g_scratchSize / 1048576.0, meshes.sizeBytes / kMeshStride, g_wantedQueued);
-            REX::INFO("Starfield RT: BLAS pool: {} pages, {:.0f} MB reserved, {:.1f} MB in use; {} in-place replacements, {} slot reuses",
+            REX::INFO("Starlight: BLAS pool: {} pages, {:.0f} MB reserved, {:.1f} MB in use; {} in-place replacements, {} slot reuses",
                 g_pages.size(), g_pageBytes / 1048576.0, g_totalBytes / 1048576.0, g_replacements, g_slotReuse);
-            REX::INFO("Starfield RT: meshes: {} in use: {} with positions in the pool, {} in separate buffers ({}), {} skinned, {} over 65536 vertices; {} settling; {} streamed-buffer builds held",
+            REX::INFO("Starlight: meshes: {} in use: {} with positions in the pool, {} in separate buffers ({}), {} skinned, {} over 65536 vertices; {} settling; {} streamed-buffer builds held",
                 g_scanStats.used, g_scanStats.inPool, g_scanStats.outOfPool, g_settings.poolOnly ? "SKIPPED: bBlasPoolOnly=1" : "built",
                 g_scanStats.skinned, g_scanStats.tooBig, g_scanStats.settling, g_retainedStreamed);
             if (g_settings.tlasEnabled) {
-                REX::INFO("Starfield RT: TLAS: {} builds, {} active instances ({} glass{}, {} first-person player parts; {} left out as too small on screen, VRAM range x{:.2f}), {} descriptors built (capacity {}), result {:.1f} MB, gpuva {:#x}",
+                REX::INFO("Starlight: TLAS: {} builds, {} active instances ({} glass{}, {} first-person player parts; {} left out as too small on screen, VRAM range x{:.2f}), {} descriptors built (capacity {}), result {:.1f} MB, gpuva {:#x}",
                     g_tlas.builds, g_tlas.activeCount, g_tlas.glassCount, g_settings.glassSeparate ? ", skipped by reflection rays" : ", separation off",
                     g_tlas.playerCount, g_tlas.sizeCulled, g_vramScale,
                     g_tlas.lastInstances, g_tlas.capacity, g_tlas.resultBytes / 1048576.0, g_tlasAddress.load());
                 const auto& b = g_tlas.breakdown;
-                REX::INFO("Starfield RT: TLAS breakdown: distance <50 m {} | 50-200 {} | 200-1000 {} | 1000+ {}; radius <0.5 m {} | 0.5-2 {} | 2-10 {} | 10+ {}; alpha-tested {}, effect meshes {}, characters {}; duplicates (bVerboseLog only, else 0): {} same mesh at the same place, {} sharing a place with another object",
+                REX::INFO("Starlight: TLAS breakdown: distance <50 m {} | 50-200 {} | 200-1000 {} | 1000+ {}; radius <0.5 m {} | 0.5-2 {} | 2-10 {} | 10+ {}; alpha-tested {}, effect meshes {}, characters {}; duplicates (bVerboseLog only, else 0): {} same mesh at the same place, {} sharing a place with another object",
                     b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], g_tlas.dupMesh, g_tlas.dupPlace);
             }
         }

@@ -1,5 +1,5 @@
 #pragma once
-// 0.5.206: the Starfield RT overlay. A separate always-on-top, see-through window the plugin opens over the game (on its
+// 0.5.206: the Starlight overlay. A separate always-on-top, see-through window the plugin opens over the game (on its
 // own thread, plain Win32/GDI: it never touches the game's rendering or present path). Two pages:
 //   Live            RT on/off, quality, fps, frame time, VRAM, RAM, the plugin's GPU time per pass, DLSS/RR/FG, scene and
 //                   soak-monitor numbers, then everything found and every notification, newest first.

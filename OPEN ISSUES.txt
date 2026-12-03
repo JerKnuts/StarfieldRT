@@ -1,0 +1,137 @@
+STARFIELD RT - OPEN ISSUES
+As of version 0.5.264 (2026-12-02). Mod name: Starlight - Starfield Ray Tracing (files renamed to Starlight.* in 0.5.264). Newest problems first within each group.
+Kept up to date with every version (see AGENTS.md). Closed items move to the "RECENTLY CLOSED" list at the
+bottom, with the version that fixed them.
+
+
+=== BEING WORKED ON NOW ===
+
+1. Glass shows the game's baked cubemap reflections (display case, 2026-12-02) - FIX IN 0.5.260, CHECK IN GAME
+   - Cause: in any cell with water the game runs its Water pass every frame, and 0.5.235 paused the glass
+     cubemap removal (and with it the global probe removal) while that pass ran. So in such cells nothing
+     was removed all session (log: "0 blanked").
+   - 0.5.260 leaves alone only the few slots the water itself uses: cubemaps gone, but they blinked back
+     for single frames (clip 22:25), because it looked back 4 frames and the game reuses those slots.
+   - 0.5.261: same frame only: still blinking (clip 22:30); not the water after all.
+   - 0.5.262: this glass uses its own cubemap ("material cube"), which was only swapped when the glass bound
+     it; now it is blanked everywhere, like the shared one. Check: no blinking on the glass AND the water
+     doesn't flicker or turn black. Numpad 8 = glass swap off.
+
+
+=== NEEDS CONFIRMING IN GAME (fixed, not yet checked) ===
+
+2. Detail-level flips no longer reach shadows (0.5.244): watch for a shadow that keeps its old shape
+   for up to half a second after walking past.
+3. Contact shadows for the sun (0.5.243): watch for new speckles on floors and walls, at seams, rugs, decals.
+4. First-person flashlight from the shoulder (0.5.249): offset may look odd; could move left or onto the helmet.
+5. Flashlight softness and brightness (0.5.248/0.5.257): soft edge, about 30% of the game's stored brightness.
+6. Character copies: lowest-point log (0.5.245) still running; no floating copies seen so far.
+7. Older untested items from the plan: plant and dimpled-panel reflections (0.5.152), atrium tree glow
+   (0.5.154), Neon family 12 screen glow.
+
+
+=== STABILITY ===
+
+8. GPU hang during a save load (21:01 on 2026-12-01, version 0.5.227). One-off so far, cause unknown;
+   the same save loaded cleanly right after.
+9. GPU hangs in the grate room (0.5.230/0.5.231, one froze the whole PC). Likely fixed in 0.5.232
+   (grate check capped); no repeat seen since, but not proven.
+10. Reflection debug views (Numpad 0 cycle) hang the GPU. Hidden behind [Debug] bReflectionDebugViews=0;
+    the hang itself is not fixed.
+
+
+=== VISUAL BUGS ===
+
+11. Shadow pops from objects switching detail level (family 7 materials 105/108/127/158 and others
+    switch meshes constantly). Partly covered by 0.5.244.
+12. Pop bursts while walking outdoors among plants (Va'ruun'kai: 100-250 per second); mostly not tied
+    to a scene change.
+13. Glass-tagged objects still switch between glass and solid about 77 times a run (new copies and mixed
+    materials).
+14. Sun shadows on a wall panel shift with the camera (seen 0.5.154; waiting on a clip).
+15. Distant building shadows in Jemison are wrong (beta blocker 9).
+16. Random shadows on the floor in MAST (beta blocker 10).
+17. Tram very bright at night in Jemison: F8 fixes it, so RT causes it (beta blocker 11).
+18. Photo mode blurry and laggy (beta blocker 12).
+19. Video screens (family 7 flipbooks) don't light their surroundings or show in reflections properly
+    (beta blocker 5, parked).
+20. Thin-glass flicker under smoke on the Neon walkway (parked; Numpad 4 removes it).
+21. Reflections of off-screen objects: our lamp lighting at reflection hits ignores light channels
+    (dialogue face lights can light walls) and metalness; a brightness cap hides the rest.
+22. Light watcher reports thousands of reflection/GI/lamp jumps per run; many are the game's own
+    blinking lights. Not sorted yet.
+
+
+=== FEATURES / PARKED ===
+
+23. RT water reflections (prototype, on, parked): barely noticeable; far water seems to reflect, near
+    water not. To do: probe near water, use the game's own wave normals (Water pass texture found),
+    glass in front of water, water when thin glass is off. Working water reflections = version 0.6.0.
+24. Flashlight settings (fade, brightness, shoulder offset) are fixed in the shader; could become ini
+    settings or our own flashlight mod.
+25. North star (after the beta): every light shadowed (ReSTIR), emissive surfaces as lights, multi-bounce
+    GI cache, sky light, one combined path tracer, better characters, lit fog and smoke.
+26. 1.0 requirement: per-effect settings in Gameplay Options (on/off and quality for each effect).
+
+
+=== PERFORMANCE ===
+
+27. RT costs about 9-22 ms of GPU time per frame (GI and reflections largest). Options when needed:
+    fewer GI rays or lamp shadow rays at Ultra.
+28. CPU spikes after loads (mesh scan, ~30 ms every 10 frames for a while).
+29. The soak monitor itself costs ~2-3 ms CPU per frame (off for release).
+
+
+=== RELEASE / HOUSEKEEPING (beta 0.6 checklist) ===
+
+- Nexus page draft: text in "NEXUS DESCRIPTION.txt". To decide: bundle the Streamline/DLSS files or link to
+  them (licence check, item below); push to GitHub before the page links to the source.
+
+30. A full one-hour soak run on the latest version (Neon, New Atlantis, outdoors, loads, menus, photo mode).
+31. Outdoor performance numbers for the Nexus page.
+32. Shipped ini: set [Soak] bSoakMonitor=0; decide what to do with debug keys (e.g. Alt+Numpad 2).
+33. Remove or quiet the temporary diagnostics before release: water survey and cube slot logs, the
+    lamp pass centre record and flashlight terms, the character lowest-point log.
+34. Check what NVIDIA's licences allow us to bundle (Streamline is MIT; nvngx_* has its own terms).
+35. Tester feedback: the RTX 5090 tester build (zip in build/tester) is waiting to go out / come back.
+36. Not pushed to GitHub: everything after 0.5.242 (pushed 2026-12-01).
+
+
+=== RECENTLY CLOSED (for reference) ===
+
+- Red glare on glossy and metal surfaces under the flashlight: 0.5.259 (confirmed 2026-12-02). A pure red
+  lamp 17-20 m away in another room fell under the 3% shadow-ray cut once the flashlight was on and lit
+  desks through the walls; lamps are now weighed by what they really add (strongest colour, shine included).
+  Rooms with red lights still look right, no noticeable frame drop (confirmed 2026-12-02).
+- Feet and their shadows didn't meet (lamps): 0.5.246 (characters skipped near the shadow ray's start only
+  on character pixels).
+- Grate shadows missing, then too soft or too sharp: 0.5.229-0.5.234 (fRTLampGrateSoftness=0.012).
+- Flashlight: blinding hard-edged disc 0.5.248; no visible shadows 0.5.249 (shoulder offset); thin objects
+  lost their shadow 0.5.250 (small softness).
+- Water black / flickering with RT on: 0.5.233-0.5.235 (water keeps its cubemaps; glass swap pauses while
+  water is on screen).
+- First-person gun flashing in shadows and reflections: 0.5.241.
+- Chairs and objects standing on floors: shadow gap at the base: 0.5.243 (lamps: 3 cm cover skip; sun:
+  contact ray).
+- Detail-level flips making shadows jump: 0.5.244.
+- Ground tiles poking through floors, water tiles in the RT scene: 0.5.227 / 0.5.228.
+
+
+=== REFERENCE: HOW WE TEST ===
+
+- Logs: Documents\My Games\Starfield\SFSE\Logs\Starlight.log (current run); older runs and the soak logs
+  ("Soak <date time>.log") in the "Starlight Logs" folder next to it.
+  Soak report: py -3 tools\soak_report.py "<soak log>" -> .md and .html next to the log.
+- Keys (NumLock ON): F8 all RT off/on | Numpad . probe (lamps, reflection ray, GI rays, lamp pass at the
+  centre) | Alt+Numpad . mark | Numpad 0 reflections | Numpad 1 GI | Numpad 2 RT lamps | Alt+Numpad 2 RT
+  flashlight off (debug) | Numpad 3 sun shadows | Numpad 4 thin glass | Numpad 8 glass cubemap swap |
+  Ctrl+Numpad 0 Ray Reconstruction | Ctrl+Numpad . everything off (then turn effects on one by one) | F7 overlay.
+- Isolating a problem: F8 first (RT or game?), then the effect keys one at a time, or Ctrl+Numpad . and switch
+  effects back on one by one (finds problems caused by two effects together).
+- Freezing a scene: tfc 1 in the console (free camera, time stopped); companions: "Wait here".
+- Build: tools\build_shaders.ps1 (if shaders changed), xmake f -p windows -a x64 -m release -y, xmake -y;
+  install to C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\ only while Starfield is closed;
+  then py -3 tools/make_tester.py (tester zip in build\tester).
+- Lessons: a probe beats a theory (several wrong guesses this week: 0.5.251, 0.5.253, 0.5.226); a light at
+  the camera hides its own shadows; the probe's lamp list only shows lamps within 8 m (the lamp pass centre
+  record shows the ones actually used).

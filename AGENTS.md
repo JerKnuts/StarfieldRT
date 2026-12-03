@@ -12,8 +12,8 @@ Read [HANDOFF.md](HANDOFF.md) first: it has the current state, paths, commands a
 - Bump **B** (`0.B.0`) for a big step forward, such as finishing a phase in [docs/PLAN.md](docs/PLAN.md), the beta (0.6.0), or a major new capability. Reset C to 0.
 - Bump **C** (`0.B.C`) for **every** other update: fixes, diagnostics, tweaks, refactors. Every rebuild that changes behavior gets a new C.
 - Keep these in sync on every bump: `VERSION`, `set_version` in `xmake.lua`, the version heading in `README.md`, a new `CHANGELOG.md` entry, and the "Current state" in `HANDOFF.md`.
-- Always rebuild after a bump so the DLL's embedded version matches, then copy it to `C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\`. Copy `dist\StarfieldRT.ini` too when it changed. Only install while Starfield is closed.
-- After every build, also rebuild the tester zip: `py -3 tools/make_tester.py` (writes `build/tester/Starfield RT <version> Tester.zip`), and delete the older tester zips and folders in `build/tester/`.
+- Always rebuild after a bump so the DLL's embedded version matches, then copy it to `C:\GTS\mods\Starfield RT (Dev)\SFSE\Plugins\`. Copy `dist\Starlight.ini` too when it changed. Only install while Starfield is closed.
+- After every build, also rebuild the tester zip: `py -3 tools/make_tester.py` (writes `build/tester/Starlight <version> Tester.zip`), and delete the older tester zips and folders in `build/tester/`.
 
 ## Changelog
 
@@ -27,6 +27,7 @@ Read [HANDOFF.md](HANDOFF.md) first: it has the current state, paths, commands a
 - `docs/ARCHITECTURE.md`: how the plugin hooks the frame. Update it when a pass, hook or instance mask changes.
 - `docs/RT_FINDINGS.md`: reverse-engineering notes about the game.
 - `docs/PLAN.md`: the roadmap, beta checklist and open issues.
+- `OPEN ISSUES.txt`: the owner's running list of every open issue, plus recently closed ones and a testing reference. **Update it with every version**: add new problems, move fixed ones to "RECENTLY CLOSED" with the version, and keep the "As of version" line current.
 
 ## Build
 
@@ -34,7 +35,7 @@ Read [HANDOFF.md](HANDOFF.md) first: it has the current state, paths, commands a
   - if anything in `shaders/` changed: `powershell -ExecutionPolicy Bypass -File tools\build_shaders.ps1`;
   - then `xmake f -p windows -a x64 -m release -y`;
   - then `xmake -y`.
-- Output: `build/windows/x64/release/StarfieldRT.dll`.
+- Output: `build/windows/x64/release/Starlight.dll`.
 - After adding a root parameter or changing a shader's bindings, check the log for "pipeline unavailable" on the next run.
 
 ## Notes
